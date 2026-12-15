@@ -1,0 +1,6 @@
+{
+  "name": "KDKMP Kalurahan Tambakrejo",
+  "description": "Minimarket digital Koperasi Desa/Kelurahan Merah Putih (KDKMP) Kalurahan Tambakrejo, Batang Cilik RT 01 RW 09 Tambakrejo Tempel Sleman Yogyakarta.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

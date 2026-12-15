@@ -1,0 +1,150 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 120 && id.matches('^[a-zA-Z0-9_.+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && (
+          request.auth.token.email == 'geraimororejo@gmail.com'
+          || exists(/databases/$(database)/documents/admins/$(request.auth.token.email))
+        );
+    }
+
+    function isValidImageFrame(frame) {
+      return frame is map
+        && frame.keys().hasAll(['fit', 'posX', 'posY', 'zoom'])
+        && frame.keys().hasOnly(['fit', 'posX', 'posY', 'zoom'])
+        && frame.fit in ['contain', 'cover']
+        && (frame.posX is int || frame.posX is float) && frame.posX >= 0 && frame.posX <= 100
+        && (frame.posY is int || frame.posY is float) && frame.posY >= 0 && frame.posY <= 100
+        && (frame.zoom is int || frame.zoom is float) && frame.zoom >= 1 && frame.zoom <= 3;
+    }
+
+    function isValidProduct(data) {
+      return data is map
+        && data.keys().hasAll(['id', 'name', 'category', 'unit', 'price', 'stock', 'imageUrl', 'imageFrame', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'category', 'unit', 'price', 'stock', 'soldCount', 'imageUrl', 'imageFrame', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && data.price is int && data.price >= 0 && data.price <= 100000000
+        && data.stock is int && data.stock >= 0 && data.stock <= 1000000
+        && (!('soldCount' in data) || (data.soldCount is int && data.soldCount >= 0 && data.soldCount <= 10000000))
+        && data.imageUrl is string && data.imageUrl.size() <= 600000
+        && isValidImageFrame(data.imageFrame)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStoreSettings(data) {
+      return data is map
+        && data.keys().hasAll(['deliveryEnabled', 'customCategories', 'updatedAt'])
+        && data.keys().hasOnly(['deliveryEnabled', 'customCategories', 'updatedAt'])
+        && data.deliveryEnabled is bool
+        && data.customCategories is list
+        && data.customCategories.size() <= 30
+        && (data.customCategories.size() == 0 || (data.customCategories[0] is string && data.customCategories[0].size() >= 1 && data.customCategories[0].size() <= 40))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data is map
+        && data.keys().hasAll(['email', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['email', 'addedBy', 'createdAt'])
+        && isValidEmailId(data.email)
+        && data.addedBy is string && data.addedBy.size() >= 5 && data.addedBy.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isPublicCheckoutDecrement() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'soldCount', 'updatedAt'])
+        && incoming().stock is int
+        && incoming().stock >= 0
+        && incoming().stock < existing().stock
+        && 'soldCount' in incoming()
+        && incoming().soldCount is int
+        && (
+          (!('soldCount' in existing()) && incoming().soldCount == existing().stock - incoming().stock)
+          || ('soldCount' in existing() && incoming().soldCount == existing().soldCount + (existing().stock - incoming().stock))
+        )
+        && (existing().category != 'Barang Subsidi' || incoming().stock == existing().stock - 1)
+        && incoming().updatedAt == request.time;
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if true;
+      allow create: if isAdmin()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().id == productId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isAdmin() && incoming().updatedAt == request.time)
+          || isPublicCheckoutDecrement()
+        );
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'store';
+      allow create: if isAdmin()
+        && isValidId(settingId)
+        && settingId == 'store'
+        && isValidStoreSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(settingId)
+        && settingId == 'store'
+        && isValidStoreSettings(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryEnabled', 'customCategories', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+    }
+
+    match /admins/{adminEmail} {
+      allow get: if isAdmin() && isValidEmailId(adminEmail);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidEmailId(adminEmail)
+        && isValidAdminUser(incoming())
+        && incoming().email == adminEmail
+        && incoming().addedBy == request.auth.token.email
+        && incoming().createdAt == request.time;
+      allow delete: if isAdmin()
+        && isValidEmailId(adminEmail)
+        && adminEmail != 'geraimororejo@gmail.com';
+    }
+  }
+}
