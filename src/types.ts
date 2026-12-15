@@ -64,12 +64,41 @@ export interface Product {
 export interface StoreSettings {
   deliveryEnabled: boolean;
   customCategories: string[];
+  categories?: string[];
+  defaultCatalogCategory?: string;
+  subsidyCategoryName?: string;
   updatedAt?: unknown;
 }
 
 export interface CartItem {
   productId: string;
   quantity: number;
+}
+
+export type SaleSource = 'whatsapp' | 'manual';
+export type DeliveryMethod = 'pickup' | 'delivery';
+
+export interface SaleItem {
+  productId: string;
+  productName: string;
+  category: string;
+  unit: string;
+  price: number;
+  quantity: number;
+  subtotal: number;
+}
+
+export interface SaleRecord {
+  id: string;
+  source: SaleSource;
+  buyerName: string;
+  deliveryMethod: DeliveryMethod;
+  address: string;
+  items: SaleItem[];
+  categories: string[];
+  totalAmount: number;
+  totalItems: number;
+  createdAt?: unknown;
 }
 
 export interface AdminUser {
@@ -85,6 +114,9 @@ export interface BackupPayload {
   settings: {
     deliveryEnabled: boolean;
     customCategories: string[];
+    categories?: string[];
+    defaultCatalogCategory?: string;
+    subsidyCategoryName?: string;
   };
   products: Array<{
     id: string;

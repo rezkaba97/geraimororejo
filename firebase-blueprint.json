@@ -68,7 +68,7 @@
     },
     "StoreSettings": {
       "title": "StoreSettings",
-      "description": "Pengaturan gerai bersama (status layanan antar dan kategori kustom)",
+      "description": "Pengaturan gerai bersama (layanan antar, urutan kategori, kategori awal katalog, dan kategori subsidi)",
       "type": "object",
       "properties": {
         "deliveryEnabled": {
@@ -77,12 +77,82 @@
         "customCategories": {
           "type": "array"
         },
+        "categories": {
+          "type": "array"
+        },
+        "defaultCatalogCategory": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "subsidyCategoryName": {
+          "type": "string",
+          "maxLength": 40
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
         }
       },
       "required": ["deliveryEnabled", "customCategories", "updatedAt"]
+    },
+    "SaleRecord": {
+      "title": "SaleRecord",
+      "description": "Catatan transaksi penjualan dari checkout WhatsApp maupun kasir manual",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["whatsapp", "manual"]
+        },
+        "buyerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "deliveryMethod": {
+          "type": "string",
+          "enum": ["pickup", "delivery"]
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "items": {
+          "type": "array"
+        },
+        "categories": {
+          "type": "array"
+        },
+        "totalAmount": {
+          "type": "integer"
+        },
+        "totalItems": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "buyerName",
+        "deliveryMethod",
+        "address",
+        "items",
+        "categories",
+        "totalAmount",
+        "totalItems",
+        "createdAt"
+      ]
     },
     "AdminUser": {
       "title": "AdminUser",
@@ -116,6 +186,10 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/StoreSettings" },
       "description": "Konfigurasi global gerai (dokumen 'store')"
+    },
+    "/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/SaleRecord" },
+      "description": "Buku besar transaksi penjualan untuk laporan admin dan ekspor Excel"
     },
     "/admins/{adminEmail}": {
       "schema": { "$ref": "#/entities/AdminUser" },

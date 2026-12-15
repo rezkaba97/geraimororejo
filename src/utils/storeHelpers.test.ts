@@ -6,8 +6,12 @@ import {
   formatRupiah,
   getOperationalStatusWIB,
   getProductImageStyle,
+  reorderList,
+  resolveDefaultCatalogCategory,
+  resolveOrderedCategories,
+  resolveSubsidyCategoryName,
 } from './storeHelpers';
-import type { Product } from '../types';
+import type { Product, StoreSettings } from '../types';
 
 test('getOperationalStatusWIB accurately determines open hours (08:00-17:00 WIB)', () => {
   // 08:00 WIB = 01:00 UTC
@@ -69,4 +73,64 @@ test('getProductImageStyle clamps framing coordinates and zoom', () => {
   assert.equal(style.objectFit, 'contain');
   assert.equal(style.objectPosition, '100% 0%');
   assert.equal(style.transform, 'scale(3)');
+});
+
+test('resolveOrderedCategories respects custom order and migrates legacy settings', () => {
+  const legacy: StoreSettings = {
+    deliveryEnabled: false,
+    customCategories: ['Sembako', 'Makanan'],
+  };
+  const legacyResolved = resolveOrderedCategories(legacy);
+  assert.equal(legacyResolved[0], 'Barang Subsidi');
+  assert.ok(legacyResolved.includes('Makanan'));
+  assert.ok(legacyResolved.includes('Sembako'));
+
+  const customOrdered: StoreSettings = {
+    deliveryEnabled: true,
+    customCategories: ['Sembako'],
+    categories: ['Sembako', 'Minuman', 'Barang Subsidi'],
+  };
+  assert.deepEqual(resolveOrderedCategories(customOrdered), [
+    'Sembako',
+    'Minuman',
+    'Barang Subsidi',
+  ]);
+});
+
+test('resolveSubsidyCategoryName and resolveDefaultCatalogCategory handle renames and deletions', () => {
+  const settings: StoreSettings = {
+    deliveryEnabled: false,
+    customCategories: [],
+    categories: ['Sembako', 'Subsidi Pangan'],
+    subsidyCategoryName: 'Subsidi Pangan',
+    defaultCatalogCategory: 'Sembako',
+  };
+  assert.equal(resolveSubsidyCategoryName(settings), 'Subsidi Pangan');
+  assert.equal(
+    resolveDefaultCatalogCategory(settings, ['Sembako', 'Subsidi Pangan']),
+    'Sembako'
+  );
+  // Falls back to 'Semua' if configured category was deleted
+  assert.equal(
+    resolveDefaultCatalogCategory(settings, ['Subsidi Pangan']),
+    'Semua'
+  );
+  // Preserves explicit empty string when subsidy category was deleted
+  assert.equal(
+    resolveSubsidyCategoryName({
+      deliveryEnabled: false,
+      customCategories: [],
+      subsidyCategoryName: '',
+    }),
+    ''
+  );
+});
+
+test('reorderList moves categories to leftmost, middle, or rightmost positions', () => {
+  const base = ['Makanan', 'Minuman', 'Barang Subsidi', 'Baru'];
+  assert.deepEqual(reorderList(base, 3, 0), ['Baru', 'Makanan', 'Minuman', 'Barang Subsidi']);
+  assert.deepEqual(reorderList(base, 3, 1), ['Makanan', 'Baru', 'Minuman', 'Barang Subsidi']);
+  assert.deepEqual(reorderList(base, 0, 2), ['Minuman', 'Barang Subsidi', 'Makanan', 'Baru']);
+  // Out-of-bounds returns original reference unchanged
+  assert.equal(reorderList(base, -1, 2), base);
 });

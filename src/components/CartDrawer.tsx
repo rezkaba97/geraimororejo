@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { CartItem, Product, SUBSIDY_CATEGORY } from '../types';
+import { CartItem, Product } from '../types';
 import {
   buildWhatsAppOrderMessage,
   buildWhatsAppUrl,
@@ -23,6 +23,7 @@ interface CartDrawerProps {
   cart: CartItem[];
   products: Product[];
   deliveryEnabled: boolean;
+  subsidyCategoryName: string;
   operationalStatus: OperationalStatus;
   onUpdateQuantity: (product: Product, delta: number) => void;
   onRemoveItem: (productId: string) => void;
@@ -37,6 +38,7 @@ export function CartDrawer({
   cart,
   products,
   deliveryEnabled,
+  subsidyCategoryName,
   operationalStatus,
   onUpdateQuantity,
   onRemoveItem,
@@ -291,7 +293,9 @@ export function CartDrawer({
                 <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
                   <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
                     {resolvedItems.map(({ product, quantity }) => {
-                      const isSubsidy = product.category === SUBSIDY_CATEGORY;
+                      const isSubsidy =
+                        Boolean(subsidyCategoryName) &&
+                        product.category === subsidyCategoryName;
                       const maxAllowed = isSubsidy
                         ? Math.min(1, product.stock)
                         : product.stock;

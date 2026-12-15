@@ -1,7 +1,10 @@
 import {
+  DEFAULT_CATEGORIES,
   DEFAULT_IMAGE_FRAME,
   ImageFrame,
   Product,
+  StoreSettings,
+  SUBSIDY_CATEGORY,
   WHATSAPP_NUMBER,
 } from '../types';
 
@@ -142,6 +145,66 @@ export function compressImageFile(file: File, maxDimension = 480): Promise<strin
 export function generateProductId(): string {
   const randomPart = Math.random().toString(36).slice(2, 8);
   return `prd_${Date.now()}_${randomPart}`;
+}
+
+export function generateSaleId(): string {
+  const randomPart = Math.random().toString(36).slice(2, 8);
+  return `sls_${Date.now()}_${randomPart}`;
+}
+
+export function resolveOrderedCategories(settings: StoreSettings): string[] {
+  if (Array.isArray(settings.categories)) {
+    return Array.from(
+      new Set(
+        settings.categories
+          .map((c) => c.trim())
+          .filter((c) => c.length > 0)
+      )
+    );
+  }
+
+  return Array.from(
+    new Set([
+      ...DEFAULT_CATEGORIES,
+      ...settings.customCategories
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0),
+    ])
+  );
+}
+
+export function resolveSubsidyCategoryName(settings: StoreSettings): string {
+  if (settings.subsidyCategoryName !== undefined) {
+    return settings.subsidyCategoryName.trim();
+  }
+  return SUBSIDY_CATEGORY;
+}
+
+export function resolveDefaultCatalogCategory(
+  settings: StoreSettings,
+  orderedCategories: string[]
+): string {
+  const candidate = settings.defaultCatalogCategory?.trim();
+  if (!candidate || candidate === 'Semua') {
+    return 'Semua';
+  }
+  return orderedCategories.includes(candidate) ? candidate : 'Semua';
+}
+
+export function reorderList<T>(items: T[], fromIndex: number, toIndex: number): T[] {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= items.length ||
+    toIndex >= items.length ||
+    fromIndex === toIndex
+  ) {
+    return items;
+  }
+  const next = [...items];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
 }
 
 export function removeBackgroundInstant(

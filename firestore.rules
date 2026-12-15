@@ -36,6 +36,13 @@ service cloud.firestore {
         );
     }
 
+    function getSubsidyCategory() {
+      return exists(/databases/$(database)/documents/settings/store)
+        && 'subsidyCategoryName' in get(/databases/$(database)/documents/settings/store).data
+        ? get(/databases/$(database)/documents/settings/store).data.subsidyCategoryName
+        : 'Barang Subsidi';
+    }
+
     function isValidImageFrame(frame) {
       return frame is map
         && frame.keys().hasAll(['fit', 'posX', 'posY', 'zoom'])
@@ -66,12 +73,53 @@ service cloud.firestore {
     function isValidStoreSettings(data) {
       return data is map
         && data.keys().hasAll(['deliveryEnabled', 'customCategories', 'updatedAt'])
-        && data.keys().hasOnly(['deliveryEnabled', 'customCategories', 'updatedAt'])
+        && data.keys().hasOnly(['deliveryEnabled', 'customCategories', 'categories', 'defaultCatalogCategory', 'subsidyCategoryName', 'updatedAt'])
         && data.deliveryEnabled is bool
         && data.customCategories is list
         && data.customCategories.size() <= 30
         && (data.customCategories.size() == 0 || (data.customCategories[0] is string && data.customCategories[0].size() >= 1 && data.customCategories[0].size() <= 40))
+        && (!('categories' in data) || (
+          data.categories is list
+          && data.categories.size() <= 30
+          && (data.categories.size() == 0 || (data.categories[0] is string && data.categories[0].size() >= 1 && data.categories[0].size() <= 40))
+        ))
+        && (!('defaultCatalogCategory' in data) || (
+          data.defaultCatalogCategory is string
+          && data.defaultCatalogCategory.size() >= 1
+          && data.defaultCatalogCategory.size() <= 40
+        ))
+        && (!('subsidyCategoryName' in data) || (
+          data.subsidyCategoryName is string
+          && data.subsidyCategoryName.size() <= 40
+        ))
         && data.updatedAt is timestamp;
+    }
+
+    function isValidSale(data) {
+      return data is map
+        && data.keys().hasAll(['id', 'source', 'buyerName', 'deliveryMethod', 'address', 'items', 'categories', 'totalAmount', 'totalItems', 'createdAt'])
+        && data.keys().hasOnly(['id', 'source', 'buyerName', 'deliveryMethod', 'address', 'items', 'categories', 'totalAmount', 'totalItems', 'createdAt'])
+        && isValidId(data.id)
+        && data.source in ['whatsapp', 'manual']
+        && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 80
+        && data.deliveryMethod in ['pickup', 'delivery']
+        && data.address is string && data.address.size() <= 240
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
+        && data.items[0] is map
+        && data.items[0].keys().hasAll(['productId', 'productName', 'category', 'unit', 'price', 'quantity', 'subtotal'])
+        && data.items[0].keys().hasOnly(['productId', 'productName', 'category', 'unit', 'price', 'quantity', 'subtotal'])
+        && isValidId(data.items[0].productId)
+        && data.items[0].productName is string && data.items[0].productName.size() >= 1 && data.items[0].productName.size() <= 120
+        && data.items[0].category is string && data.items[0].category.size() >= 1 && data.items[0].category.size() <= 60
+        && data.items[0].unit is string && data.items[0].unit.size() >= 1 && data.items[0].unit.size() <= 30
+        && data.items[0].price is int && data.items[0].price >= 0 && data.items[0].price <= 100000000
+        && data.items[0].quantity is int && data.items[0].quantity >= 1 && data.items[0].quantity <= 100000
+        && data.items[0].subtotal is int && data.items[0].subtotal >= 0 && data.items[0].subtotal <= 1000000000
+        && data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 30
+        && data.categories[0] is string && data.categories[0].size() >= 1 && data.categories[0].size() <= 60
+        && data.totalAmount is int && data.totalAmount >= 0 && data.totalAmount <= 1000000000
+        && data.totalItems is int && data.totalItems >= 1 && data.totalItems <= 100000
+        && data.createdAt is timestamp;
     }
 
     function isValidAdminUser(data) {
@@ -84,6 +132,7 @@ service cloud.firestore {
     }
 
     function isPublicCheckoutDecrement() {
+      let subsidyCat = getSubsidyCategory();
       return incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'soldCount', 'updatedAt'])
         && incoming().stock is int
         && incoming().stock >= 0
@@ -94,7 +143,7 @@ service cloud.firestore {
           (!('soldCount' in existing()) && incoming().soldCount == existing().stock - incoming().stock)
           || ('soldCount' in existing() && incoming().soldCount == existing().soldCount + (existing().stock - incoming().stock))
         )
-        && (existing().category != 'Barang Subsidi' || incoming().stock == existing().stock - 1)
+        && (subsidyCat == '' || existing().category != subsidyCat || incoming().stock == existing().stock - 1)
         && incoming().updatedAt == request.time;
     }
 
@@ -129,8 +178,26 @@ service cloud.firestore {
         && isValidId(settingId)
         && settingId == 'store'
         && isValidStoreSettings(incoming())
-        && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryEnabled', 'customCategories', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryEnabled', 'customCategories', 'categories', 'defaultCatalogCategory', 'subsidyCategoryName', 'updatedAt'])
         && incoming().updatedAt == request.time;
+    }
+
+    match /sales/{saleId} {
+      allow get: if isAdmin() && isValidId(saleId);
+      allow list: if isAdmin();
+      allow create: if isValidId(saleId)
+        && isValidSale(incoming())
+        && incoming().id == saleId
+        && incoming().createdAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().source == 'whatsapp'
+            && getAfter(/databases/$(database)/documents/products/$(incoming().items[0].productId)).data.updatedAt == request.time
+          )
+        );
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(saleId);
     }
 
     match /admins/{adminEmail} {

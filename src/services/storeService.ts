@@ -21,15 +21,24 @@ import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   CartItem,
   DEFAULT_IMAGE_FRAME,
+  DeliveryMethod,
   Product,
+  SaleItem,
+  SaleRecord,
+  SaleSource,
   StoreSettings,
-  SUBSIDY_CATEGORY,
 } from '../types';
+import {
+  generateSaleId,
+  resolveOrderedCategories,
+  resolveSubsidyCategoryName,
+} from '../utils/storeHelpers';
 
 const PRODUCTS_COLLECTION = 'products';
 const SETTINGS_COLLECTION = 'settings';
 const STORE_SETTINGS_DOC = 'store';
 const ADMINS_COLLECTION = 'admins';
+const SALES_COLLECTION = 'sales';
 
 function sanitizeProductPayload(
   input: Omit<Product, 'createdAt' | 'updatedAt'>
@@ -129,6 +138,17 @@ export function subscribeStoreSettings(
         customCategories: Array.isArray(data.customCategories)
           ? data.customCategories.map((c) => String(c)).slice(0, 30)
           : [],
+        categories: Array.isArray(data.categories)
+          ? data.categories.map((c) => String(c)).slice(0, 30)
+          : undefined,
+        defaultCatalogCategory:
+          typeof data.defaultCatalogCategory === 'string'
+            ? data.defaultCatalogCategory
+            : undefined,
+        subsidyCategoryName:
+          typeof data.subsidyCategoryName === 'string'
+            ? data.subsidyCategoryName
+            : undefined,
         updatedAt: data.updatedAt,
       });
     },
@@ -208,27 +228,55 @@ export async function deleteProductById(productId: string): Promise<void> {
   }
 }
 
-export async function saveStoreSettings(settings: {
-  deliveryEnabled: boolean;
-  customCategories: string[];
-}): Promise<void> {
-  const path = `${SETTINGS_COLLECTION}/${STORE_SETTINGS_DOC}`;
-  const cleanCategories = Array.from(
+function sanitizeCategoryList(list: string[]): string[] {
+  return Array.from(
     new Set(
-      settings.customCategories
+      list
         .map((c) => c.trim().slice(0, 40))
         .filter((c) => c.length > 0)
     )
   ).slice(0, 30);
+}
 
+function buildStoreSettingsPayload(settings: {
+  deliveryEnabled: boolean;
+  customCategories: string[];
+  categories?: string[];
+  defaultCatalogCategory?: string;
+  subsidyCategoryName?: string;
+}) {
+  const cleanCustom = sanitizeCategoryList(settings.customCategories);
+  const payload: Record<string, unknown> = {
+    deliveryEnabled: Boolean(settings.deliveryEnabled),
+    customCategories: cleanCustom,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (Array.isArray(settings.categories)) {
+    payload.categories = sanitizeCategoryList(settings.categories);
+  }
+  if (typeof settings.defaultCatalogCategory === 'string' && settings.defaultCatalogCategory.trim()) {
+    payload.defaultCatalogCategory = settings.defaultCatalogCategory.trim().slice(0, 40);
+  }
+  if (typeof settings.subsidyCategoryName === 'string') {
+    payload.subsidyCategoryName = settings.subsidyCategoryName.trim().slice(0, 40);
+  }
+
+  return payload;
+}
+
+export async function saveStoreSettings(settings: {
+  deliveryEnabled: boolean;
+  customCategories: string[];
+  categories?: string[];
+  defaultCatalogCategory?: string;
+  subsidyCategoryName?: string;
+}): Promise<void> {
+  const path = `${SETTINGS_COLLECTION}/${STORE_SETTINGS_DOC}`;
   try {
     await setDoc(
       doc(db, SETTINGS_COLLECTION, STORE_SETTINGS_DOC),
-      {
-        deliveryEnabled: Boolean(settings.deliveryEnabled),
-        customCategories: cleanCategories,
-        updatedAt: serverTimestamp(),
-      },
+      buildStoreSettingsPayload(settings),
       { merge: false }
     );
   } catch (error) {
@@ -236,12 +284,158 @@ export async function saveStoreSettings(settings: {
   }
 }
 
-export async function checkoutAndDecrementStock(
-  cartItems: CartItem[]
-): Promise<void> {
+export async function renameCategoryInStore(params: {
+  oldName: string;
+  newName: string;
+  products: Product[];
+  settings: StoreSettings;
+}): Promise<void> {
+  const oldTrimmed = params.oldName.trim();
+  const newTrimmed = params.newName.trim().slice(0, 40);
+  if (!oldTrimmed || !newTrimmed || oldTrimmed === newTrimmed) return;
+
+  const currentCategories = resolveOrderedCategories(params.settings);
+  const updatedCategories = sanitizeCategoryList(
+    currentCategories.map((c) => (c === oldTrimmed ? newTrimmed : c))
+  );
+  const updatedCustom = sanitizeCategoryList(
+    params.settings.customCategories.map((c) => (c === oldTrimmed ? newTrimmed : c))
+  );
+  const currentSubsidy = resolveSubsidyCategoryName(params.settings);
+  const nextSubsidy =
+    currentSubsidy === oldTrimmed ? newTrimmed : currentSubsidy;
+  const currentDefault = params.settings.defaultCatalogCategory;
+  const nextDefault =
+    currentDefault === oldTrimmed ? newTrimmed : currentDefault;
+
+  const affectedProducts = params.products.filter((p) => p.category === oldTrimmed);
+  const path = `${SETTINGS_COLLECTION}/${STORE_SETTINGS_DOC}`;
+
+  try {
+    const firstBatch = writeBatch(db);
+    firstBatch.set(
+      doc(db, SETTINGS_COLLECTION, STORE_SETTINGS_DOC),
+      buildStoreSettingsPayload({
+        deliveryEnabled: params.settings.deliveryEnabled,
+        customCategories: updatedCustom,
+        categories: updatedCategories,
+        defaultCatalogCategory: nextDefault,
+        subsidyCategoryName: nextSubsidy,
+      }),
+      { merge: false }
+    );
+
+    const firstChunk = affectedProducts.slice(0, 400);
+    for (const prod of firstChunk) {
+      firstBatch.update(doc(db, PRODUCTS_COLLECTION, prod.id), {
+        category: newTrimmed,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await firstBatch.commit();
+
+    for (let i = 400; i < affectedProducts.length; i += 450) {
+      const batch = writeBatch(db);
+      for (const prod of affectedProducts.slice(i, i + 450)) {
+        batch.update(doc(db, PRODUCTS_COLLECTION, prod.id), {
+          category: newTrimmed,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCategoryInStore(params: {
+  targetName: string;
+  replacementCategory: string;
+  products: Product[];
+  settings: StoreSettings;
+}): Promise<void> {
+  const targetTrimmed = params.targetName.trim();
+  const replacement = params.replacementCategory.trim().slice(0, 40);
+  if (!targetTrimmed) return;
+
+  const currentCategories = resolveOrderedCategories(params.settings);
+  const updatedCategories = sanitizeCategoryList(
+    currentCategories.filter((c) => c !== targetTrimmed)
+  );
+  const updatedCustom = sanitizeCategoryList(
+    params.settings.customCategories.filter((c) => c !== targetTrimmed)
+  );
+
+  const currentSubsidy = resolveSubsidyCategoryName(params.settings);
+  const nextSubsidy = currentSubsidy === targetTrimmed ? '' : currentSubsidy;
+  const currentDefault = params.settings.defaultCatalogCategory;
+  const nextDefault =
+    currentDefault === targetTrimmed ? 'Semua' : currentDefault;
+
+  const affectedProducts = params.products.filter(
+    (p) => p.category === targetTrimmed
+  );
+  const path = `${SETTINGS_COLLECTION}/${STORE_SETTINGS_DOC}`;
+
+  try {
+    const firstBatch = writeBatch(db);
+    firstBatch.set(
+      doc(db, SETTINGS_COLLECTION, STORE_SETTINGS_DOC),
+      buildStoreSettingsPayload({
+        deliveryEnabled: params.settings.deliveryEnabled,
+        customCategories: updatedCustom,
+        categories: updatedCategories,
+        defaultCatalogCategory: nextDefault,
+        subsidyCategoryName: nextSubsidy,
+      }),
+      { merge: false }
+    );
+
+    if (replacement) {
+      const firstChunk = affectedProducts.slice(0, 400);
+      for (const prod of firstChunk) {
+        firstBatch.update(doc(db, PRODUCTS_COLLECTION, prod.id), {
+          category: replacement,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    await firstBatch.commit();
+
+    if (replacement) {
+      for (let i = 400; i < affectedProducts.length; i += 450) {
+        const batch = writeBatch(db);
+        for (const prod of affectedProducts.slice(i, i + 450)) {
+          batch.update(doc(db, PRODUCTS_COLLECTION, prod.id), {
+            category: replacement,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+async function executeSaleTransaction(params: {
+  cartItems: CartItem[];
+  buyerName: string;
+  deliveryMethod: DeliveryMethod;
+  address: string;
+  source: SaleSource;
+  subsidyCategoryName: string;
+}): Promise<string> {
+  const { cartItems, buyerName, deliveryMethod, address, source, subsidyCategoryName } =
+    params;
+
   if (cartItems.length === 0) {
     throw new Error('Keranjang belanja masih kosong.');
   }
+
+  const saleId = generateSaleId();
 
   try {
     await runTransaction(db, async (transaction) => {
@@ -251,6 +445,10 @@ export async function checkoutAndDecrementStock(
         )
       );
 
+      const saleItems: SaleItem[] = [];
+      let totalAmount = 0;
+      let totalItems = 0;
+
       for (let i = 0; i < cartItems.length; i++) {
         const item = cartItems[i];
         const snap = snaps[i];
@@ -259,18 +457,21 @@ export async function checkoutAndDecrementStock(
         }
 
         const data = snap.data();
-        const name = String(data.name ?? 'Barang');
-        const category = String(data.category ?? '');
+        const name = String(data.name ?? 'Barang').slice(0, 120);
+        const category = String(data.category ?? 'Umum').slice(0, 60);
+        const unit = String(data.unit ?? 'pcs').slice(0, 30);
+        const price = Math.max(0, Math.round(Number(data.price ?? 0)));
         const currentStock = Number(data.stock ?? 0);
         const currentSold = Number(data.soldCount ?? 0);
+        const qty = Math.max(1, Math.round(item.quantity));
 
-        if (category === SUBSIDY_CATEGORY && item.quantity > 1) {
+        if (subsidyCategoryName && category === subsidyCategoryName && qty > 1) {
           throw new Error(
-            `"${name}" termasuk Barang Subsidi dan maksimal 1 item per pesanan.`
+            `"${name}" termasuk ${subsidyCategoryName} dan maksimal 1 item per pesanan.`
           );
         }
 
-        if (currentStock < item.quantity) {
+        if (currentStock < qty) {
           throw new Error(
             currentStock <= 0
               ? `Stok "${name}" baru saja habis.`
@@ -278,24 +479,145 @@ export async function checkoutAndDecrementStock(
           );
         }
 
+        const subtotal = price * qty;
+        totalAmount += subtotal;
+        totalItems += qty;
+
+        saleItems.push({
+          productId: item.productId,
+          productName: name,
+          category,
+          unit,
+          price,
+          quantity: qty,
+          subtotal,
+        });
+
         transaction.update(doc(db, PRODUCTS_COLLECTION, item.productId), {
-          stock: currentStock - item.quantity,
-          soldCount: currentSold + item.quantity,
+          stock: currentStock - qty,
+          soldCount: currentSold + qty,
           updatedAt: serverTimestamp(),
         });
       }
+
+      const uniqueCategories = Array.from(
+        new Set(saleItems.map((it) => it.category))
+      ).slice(0, 30);
+
+      transaction.set(doc(db, SALES_COLLECTION, saleId), {
+        id: saleId,
+        source,
+        buyerName: (buyerName.trim() || 'Pembeli Gerai').slice(0, 80),
+        deliveryMethod,
+        address: address.trim().slice(0, 240),
+        items: saleItems,
+        categories: uniqueCategories,
+        totalAmount: Math.min(1000000000, totalAmount),
+        totalItems: Math.min(100000, totalItems),
+        createdAt: serverTimestamp(),
+      });
     });
+
+    return saleId;
   } catch (error) {
     if (
       error instanceof Error &&
       (error.message.startsWith('Stok ') ||
         error.message.includes('Keranjang') ||
-        error.message.includes('Barang Subsidi') ||
+        error.message.includes('maksimal 1 item per pesanan') ||
         error.message.includes('sudah tidak tersedia'))
     ) {
       throw error;
     }
-    handleFirestoreError(error, OperationType.UPDATE, PRODUCTS_COLLECTION);
+    handleFirestoreError(error, OperationType.WRITE, SALES_COLLECTION);
+  }
+}
+
+export async function checkoutAndDecrementStock(params: {
+  cartItems: CartItem[];
+  buyerName: string;
+  deliveryMethod: DeliveryMethod;
+  address: string;
+  subsidyCategoryName: string;
+}): Promise<string> {
+  return executeSaleTransaction({
+    ...params,
+    source: 'whatsapp',
+  });
+}
+
+export async function recordManualSale(params: {
+  cartItems: CartItem[];
+  buyerName: string;
+  deliveryMethod: DeliveryMethod;
+  address: string;
+  subsidyCategoryName: string;
+}): Promise<string> {
+  return executeSaleTransaction({
+    ...params,
+    source: 'manual',
+  });
+}
+
+export function subscribeSales(
+  onData: (sales: SaleRecord[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  const q = query(
+    collection(db, SALES_COLLECTION),
+    orderBy('createdAt', 'desc'),
+    limit(500)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: SaleRecord[] = snapshot.docs.map((docSnap) => {
+        const data = docSnap.data();
+        const rawItems = Array.isArray(data.items) ? data.items : [];
+        const items: SaleItem[] = rawItems.map((raw: Record<string, unknown>) => ({
+          productId: String(raw.productId ?? ''),
+          productName: String(raw.productName ?? ''),
+          category: String(raw.category ?? ''),
+          unit: String(raw.unit ?? 'pcs'),
+          price: Number(raw.price ?? 0),
+          quantity: Number(raw.quantity ?? 1),
+          subtotal: Number(raw.subtotal ?? 0),
+        }));
+
+        return {
+          id: docSnap.id,
+          source: data.source === 'manual' ? 'manual' : 'whatsapp',
+          buyerName: String(data.buyerName ?? 'Pembeli'),
+          deliveryMethod: data.deliveryMethod === 'delivery' ? 'delivery' : 'pickup',
+          address: String(data.address ?? ''),
+          items,
+          categories: Array.isArray(data.categories)
+            ? data.categories.map((c: unknown) => String(c))
+            : Array.from(new Set(items.map((it) => it.category))),
+          totalAmount: Number(data.totalAmount ?? 0),
+          totalItems: Number(data.totalItems ?? 0),
+          createdAt: data.createdAt,
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, SALES_COLLECTION);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function deleteSaleById(saleId: string): Promise<void> {
+  const path = `${SALES_COLLECTION}/${saleId}`;
+  try {
+    await deleteDoc(doc(db, SALES_COLLECTION, saleId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
@@ -369,11 +691,20 @@ export async function importBackupToFirestore(payload: BackupPayload): Promise<v
       )
     ).slice(0, 30);
 
-    batch.set(doc(db, SETTINGS_COLLECTION, STORE_SETTINGS_DOC), {
-      deliveryEnabled: Boolean(payload.settings?.deliveryEnabled),
-      customCategories: cleanCategories,
-      updatedAt: serverTimestamp(),
-    });
+    const cleanUnified = Array.isArray(payload.settings?.categories)
+      ? sanitizeCategoryList(payload.settings.categories.map((c) => String(c)))
+      : undefined;
+
+    batch.set(
+      doc(db, SETTINGS_COLLECTION, STORE_SETTINGS_DOC),
+      buildStoreSettingsPayload({
+        deliveryEnabled: Boolean(payload.settings?.deliveryEnabled),
+        customCategories: cleanCategories,
+        categories: cleanUnified,
+        defaultCatalogCategory: payload.settings?.defaultCatalogCategory,
+        subsidyCategoryName: payload.settings?.subsidyCategoryName,
+      })
+    );
 
     const items = (payload.products ?? []).slice(0, 150);
     for (const raw of items) {

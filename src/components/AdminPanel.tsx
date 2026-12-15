@@ -25,18 +25,19 @@ import {
   importBackupToFirestore,
   removeAdminEmail,
   saveStoreSettings,
+  subscribeSales,
 } from '../services/storeService';
 import {
   ADMIN_PIN,
   AdminUser,
   BackupPayload,
   BOOTSTRAPPED_ADMIN_EMAIL,
-  DEFAULT_CATEGORIES,
   DEFAULT_IMAGE_FRAME,
   DEFAULT_UNITS,
   ImageFrame,
   OFFICIAL_LOGO_URL,
   Product,
+  SaleRecord,
   STORE_NAME,
   StoreSettings,
 } from '../types';
@@ -47,7 +48,11 @@ import {
   getProductImageStyle,
   OperationalStatus,
   removeBackgroundInstant,
+  resolveOrderedCategories,
+  resolveSubsidyCategoryName,
 } from '../utils/storeHelpers';
+import { CategoryManagerSection } from './CategoryManagerSection';
+import { SalesReportSection } from './SalesReportSection';
 
 interface AdminPanelProps {
   products: Product[];
@@ -106,7 +111,7 @@ export function AdminPanel({
   const [checkingAdmin, setCheckingAdmin] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [newCategory, setNewCategory] = useState('');
+  const [activeTab, setActiveTab] = useState<'catalog' | 'reports'>('catalog');
   const [adminSearch, setAdminSearch] = useState('');
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error';
@@ -123,6 +128,9 @@ export function AdminPanel({
   const [adminsList, setAdminsList] = useState<AdminUser[]>([]);
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [isBackingUp, setIsBackingUp] = useState(false);
+
+  const [sales, setSales] = useState<SaleRecord[]>([]);
+  const [isLoadingSales, setIsLoadingSales] = useState(false);
 
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -159,16 +167,27 @@ export function AdminPanel({
       });
   }, [isPinUnlocked, isAuthorizedAdmin]);
 
-  const allCategories = useMemo(() => {
-    return Array.from(
-      new Set([
-        ...DEFAULT_CATEGORIES,
-        ...settings.customCategories.filter(
-          (c) => !DEFAULT_CATEGORIES.includes(c as (typeof DEFAULT_CATEGORIES)[number])
-        ),
-      ])
+  useEffect(() => {
+    if (!isPinUnlocked || !isAuthorizedAdmin) return;
+    setIsLoadingSales(true);
+    const unsub = subscribeSales(
+      (list) => {
+        setSales(list);
+        setIsLoadingSales(false);
+      },
+      (err) => {
+        console.error(err);
+        setIsLoadingSales(false);
+      }
     );
-  }, [settings.customCategories]);
+    return unsub;
+  }, [isPinUnlocked, isAuthorizedAdmin]);
+
+  const allCategories = useMemo(
+    () => resolveOrderedCategories(settings),
+    [settings]
+  );
+  const subsidyCategoryName = resolveSubsidyCategoryName(settings);
 
   const filteredProducts = useMemo(() => {
     const q = adminSearch.trim().toLowerCase();
@@ -217,6 +236,9 @@ export function AdminPanel({
       await saveStoreSettings({
         deliveryEnabled: !settings.deliveryEnabled,
         customCategories: settings.customCategories,
+        categories: allCategories,
+        defaultCatalogCategory: settings.defaultCatalogCategory,
+        subsidyCategoryName,
       });
       showToast(
         'success',
@@ -230,51 +252,15 @@ export function AdminPanel({
     }
   };
 
-  const handleAddCategory = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = newCategory.trim();
-    if (!trimmed) return;
-    if (
-      allCategories.some((c) => c.toLowerCase() === trimmed.toLowerCase())
-    ) {
-      showToast('error', 'Kategori tersebut sudah ada.');
-      return;
-    }
-    try {
-      await saveStoreSettings({
-        deliveryEnabled: settings.deliveryEnabled,
-        customCategories: [...settings.customCategories, trimmed],
-      });
-      setNewCategory('');
-      showToast('success', `Kategori "${trimmed}" ditambahkan.`);
-    } catch (err) {
-      showToast(
-        'error',
-        err instanceof Error ? err.message : 'Gagal menambah kategori.'
-      );
-    }
-  };
-
-  const handleDeleteCategory = async (cat: string) => {
-    try {
-      await saveStoreSettings({
-        deliveryEnabled: settings.deliveryEnabled,
-        customCategories: settings.customCategories.filter((c) => c !== cat),
-      });
-      showToast('success', `Kategori "${cat}" dihapus.`);
-    } catch (err) {
-      showToast(
-        'error',
-        err instanceof Error ? err.message : 'Gagal menghapus kategori.'
-      );
-    }
-  };
-
   const handleOpenAddForm = () => {
     setBgError(null);
+    const defaultProductCat =
+      allCategories.find((c) => c !== subsidyCategoryName) ??
+      allCategories[0] ??
+      'Umum';
     setFormState({
       ...INITIAL_FORM,
-      category: allCategories[1] ?? allCategories[0] ?? 'Makanan',
+      category: defaultProductCat,
       imageFrame: { ...DEFAULT_IMAGE_FRAME },
     });
     setIsFormOpen(true);
@@ -395,7 +381,7 @@ export function AdminPanel({
         {
           id: productId,
           name: formState.name.trim(),
-          category: formState.category.trim() || 'Makanan',
+          category: formState.category.trim() || allCategories[0] || 'Umum',
           unit: formState.unit.trim() || 'pcs',
           price: priceNum,
           stock: stockNum,
@@ -457,6 +443,9 @@ export function AdminPanel({
       settings: {
         deliveryEnabled: settings.deliveryEnabled,
         customCategories: settings.customCategories,
+        categories: allCategories,
+        defaultCatalogCategory: settings.defaultCatalogCategory ?? 'Semua',
+        subsidyCategoryName,
       },
       products: products.map((p) => ({
         id: p.id,
@@ -743,130 +732,124 @@ export function AdminPanel({
           </div>
         )}
 
-        <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
-                  Layanan Antar ke Rumah
-                </h2>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Default tidak aktif (OFF). Di luar jam 08.00 - 17.00 WIB, opsi antar
-                  juga otomatis dinonaktifkan untuk pembeli.
-                </p>
+        <div
+          role="tablist"
+          aria-label="Menu Pengelola"
+          className="inline-flex flex-wrap gap-1 p-1 bg-slate-200/70 rounded-xl"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'catalog'}
+            onClick={() => setActiveTab('catalog')}
+            className={`min-h-[38px] px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'catalog'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Kelola Barang & Pengaturan
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'reports'}
+            onClick={() => setActiveTab('reports')}
+            className={`min-h-[38px] px-4 py-1.5 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'reports'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Laporan Penjualan
+          </button>
+        </div>
+
+        {activeTab === 'reports' ? (
+          <SalesReportSection
+            sales={sales}
+            isLoadingSales={isLoadingSales}
+            products={products}
+            orderedCategories={allCategories}
+            subsidyCategoryName={subsidyCategoryName}
+            onToast={showToast}
+          />
+        ) : (
+          <>
+            <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                      Layanan Antar ke Rumah
+                    </h2>
+                    <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                      Default tidak aktif (OFF). Di luar jam 08.00 - 17.00 WIB, opsi antar
+                      juga otomatis dinonaktifkan untuk pembeli.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.deliveryEnabled}
+                    onClick={handleToggleDelivery}
+                    className={`min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold transition-colors shrink-0 cursor-pointer ${
+                      settings.deliveryEnabled
+                        ? 'bg-red-600 text-white'
+                        : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {settings.deliveryEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+                {!operationalStatus.isOpen && (
+                  <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                    Saat ini {operationalStatus.wibTimeFormatted} (di luar jam buka), sehingga
+                    di tampilan pembeli opsi antar tetap nonaktif sampai jam 08.00 WIB.
+                  </p>
+                )}
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={settings.deliveryEnabled}
-                onClick={handleToggleDelivery}
-                className={`min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold transition-colors shrink-0 cursor-pointer ${
-                  settings.deliveryEnabled
-                    ? 'bg-red-600 text-white'
-                    : 'bg-slate-200 text-slate-700'
-                }`}
-              >
-                {settings.deliveryEnabled ? 'ON' : 'OFF'}
-              </button>
-            </div>
-            {!operationalStatus.isOpen && (
-              <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-                Saat ini {operationalStatus.wibTimeFormatted} (di luar jam buka), sehingga
-                di tampilan pembeli opsi antar tetap nonaktif sampai jam 08.00 WIB.
-              </p>
-            )}
-          </div>
 
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
-            <div>
-              <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
-                Cadangan Data JSON
-              </h2>
-              <p className="text-xs text-slate-600 mt-1">
-                Ekspor atau impor seluruh katalog barang, stok, kategori, dan pengaturan.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2.5">
-              <button
-                type="button"
-                onClick={handleExportJson}
-                className="flex-1 min-h-[42px] px-3.5 py-2 bg-white border border-slate-200 hover:border-red-300 hover:text-red-600 text-slate-700 text-xs sm:text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Download className="w-4 h-4" aria-hidden="true" />
-                <span>Ekspor JSON</span>
-              </button>
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
+                <div>
+                  <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                    Cadangan Data JSON
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Ekspor atau impor seluruh katalog barang, stok, kategori, dan pengaturan.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleExportJson}
+                    className="flex-1 min-h-[42px] px-3.5 py-2 bg-white border border-slate-200 hover:border-red-300 hover:text-red-600 text-slate-700 text-xs sm:text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" aria-hidden="true" />
+                    <span>Ekspor JSON</span>
+                  </button>
 
-              <label className="flex-1 min-h-[42px] px-3.5 py-2 bg-white border border-slate-200 hover:border-red-300 hover:text-red-600 text-slate-700 text-xs sm:text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer">
-                <Upload className="w-4 h-4" aria-hidden="true" />
-                <span>{isBackingUp ? 'Mengimpor...' : 'Impor JSON'}</span>
-                <input
-                  ref={backupInputRef}
-                  type="file"
-                  accept="application/json,.json"
-                  onChange={handleImportJson}
-                  disabled={isBackingUp}
-                  className="hidden"
-                />
-              </label>
-            </div>
-          </div>
-        </section>
+                  <label className="flex-1 min-h-[42px] px-3.5 py-2 bg-white border border-slate-200 hover:border-red-300 hover:text-red-600 text-slate-700 text-xs sm:text-sm font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer">
+                    <Upload className="w-4 h-4" aria-hidden="true" />
+                    <span>{isBackingUp ? 'Mengimpor...' : 'Impor JSON'}</span>
+                    <input
+                      ref={backupInputRef}
+                      type="file"
+                      accept="application/json,.json"
+                      onChange={handleImportJson}
+                      disabled={isBackingUp}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+            </section>
 
-        <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
-          <div>
-            <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
-              Kategori Produk
-            </h2>
-            <p className="text-xs text-slate-600 mt-0.5">
-              Selain kategori bawaan, Pengelola dapat menambah atau menghapus kategori
-              kustom.
-            </p>
-          </div>
-
-          <form onSubmit={handleAddCategory} className="flex gap-2">
-            <input
-              type="text"
-              value={newCategory}
-              onChange={(e) => setNewCategory(e.target.value)}
-              placeholder="Nama kategori baru (mis. Sembako, Alat Tulis)"
-              maxLength={40}
-              className="flex-1 min-h-[42px] px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-red-500"
+            <CategoryManagerSection
+              products={products}
+              settings={settings}
+              onToast={showToast}
             />
-            <button
-              type="submit"
-              className="min-h-[42px] px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs sm:text-sm font-semibold rounded-xl whitespace-nowrap cursor-pointer"
-            >
-              Tambah
-            </button>
-          </form>
-
-          <div className="flex flex-wrap gap-2">
-            {DEFAULT_CATEGORIES.map((cat) => (
-              <span
-                key={cat}
-                className="inline-flex items-center px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium"
-              >
-                {cat}
-              </span>
-            ))}
-            {settings.customCategories.map((cat) => (
-              <span
-                key={cat}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs font-medium"
-              >
-                <span>{cat}</span>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteCategory(cat)}
-                  aria-label={`Hapus kategori ${cat}`}
-                  className="text-red-600 hover:text-red-900 cursor-pointer"
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-          </div>
-        </section>
 
         <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1061,6 +1044,8 @@ export function AdminPanel({
             </div>
           )}
         </section>
+          </>
+        )}
       </main>
 
       {isFormOpen && (
@@ -1126,7 +1111,10 @@ export function AdminPanel({
                       }
                       className="w-full min-h-[42px] px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-red-500"
                     >
-                      {allCategories.map((cat) => (
+                      {(formState.category && !allCategories.includes(formState.category)
+                        ? [formState.category, ...allCategories]
+                        : allCategories
+                      ).map((cat) => (
                         <option key={cat} value={cat}>
                           {cat}
                         </option>

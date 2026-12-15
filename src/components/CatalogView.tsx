@@ -8,14 +8,12 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CartItem,
-  DEFAULT_CATEGORIES,
   OFFICIAL_LOGO_URL,
   Product,
   STORE_NAME,
-  SUBSIDY_CATEGORY,
   SUBSIDY_WARNING_TEXT,
 } from '../types';
 import {
@@ -35,7 +33,9 @@ const SORT_OPTIONS: Array<{ value: SortOption; label: string }> = [
 
 interface CatalogViewProps {
   products: Product[];
-  customCategories: string[];
+  orderedCategories: string[];
+  defaultCategory: string;
+  subsidyCategoryName: string;
   cart: CartItem[];
   isLoading: boolean;
   operationalStatus: OperationalStatus;
@@ -47,7 +47,9 @@ interface CatalogViewProps {
 
 export function CatalogView({
   products,
-  customCategories,
+  orderedCategories,
+  defaultCategory,
+  subsidyCategoryName,
   cart,
   isLoading,
   operationalStatus,
@@ -57,7 +59,8 @@ export function CatalogView({
   onOpenCover,
 }: CatalogViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string>('Semua');
+  const [selectedCategory, setSelectedCategory] = useState<string>(defaultCategory || 'Semua');
+  const userPickedCategoryRef = useRef(false);
   const [sortBy, setSortBy] = useState<SortOption>('terbaru');
   const [activeSubsidyPopup, setActiveSubsidyPopup] = useState<{
     productId: string;
@@ -65,16 +68,15 @@ export function CatalogView({
   } | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
+  useEffect(() => {
+    if (!userPickedCategoryRef.current) {
+      setSelectedCategory(defaultCategory || 'Semua');
+    }
+  }, [defaultCategory]);
+
   const categories = useMemo(() => {
-    const merged = [
-      'Semua',
-      ...DEFAULT_CATEGORIES,
-      ...customCategories.filter(
-        (cat) => !DEFAULT_CATEGORIES.includes(cat as (typeof DEFAULT_CATEGORIES)[number])
-      ),
-    ];
-    return Array.from(new Set(merged));
-  }, [customCategories]);
+    return Array.from(new Set(['Semua', ...orderedCategories]));
+  }, [orderedCategories]);
 
   const cartQtyById = useMemo(() => {
     const map = new Map<string, number>();
@@ -108,20 +110,25 @@ export function CatalogView({
     }
 
     // Urutan default "Terbaru": untuk tampilan Semua kategori, Barang Subsidi selalu paling atas
-    if (selectedCategory === 'Semua') {
+    if (selectedCategory === 'Semua' && subsidyCategoryName) {
       return [...filtered].sort((a, b) => {
-        const aSub = a.category === SUBSIDY_CATEGORY ? 0 : 1;
-        const bSub = b.category === SUBSIDY_CATEGORY ? 0 : 1;
+        const aSub = a.category === subsidyCategoryName ? 0 : 1;
+        const bSub = b.category === subsidyCategoryName ? 0 : 1;
         return aSub - bSub;
       });
     }
 
     return filtered;
-  }, [products, searchQuery, selectedCategory, sortBy]);
+  }, [products, searchQuery, selectedCategory, sortBy, subsidyCategoryName]);
+
+  const handleSelectCategory = (cat: string) => {
+    userPickedCategoryRef.current = true;
+    setSelectedCategory(cat);
+  };
 
   const handleRegularOrSubsidyAddClick = (product: Product) => {
     if (product.stock <= 0) return;
-    if (product.category === SUBSIDY_CATEGORY) {
+    if (subsidyCategoryName && product.category === subsidyCategoryName) {
       setActiveSubsidyPopup({ productId: product.id, mode: 'add' });
       return;
     }
@@ -197,7 +204,7 @@ export function CatalogView({
                   type="button"
                   role="tab"
                   aria-selected={isActive}
-                  onClick={() => setSelectedCategory(cat)}
+                  onClick={() => handleSelectCategory(cat)}
                   className={`min-h-[38px] px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-red-600 text-white'
@@ -301,7 +308,7 @@ export function CatalogView({
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
             {filteredProducts.map((product) => {
               const qtyInCart = cartQtyById.get(product.id) ?? 0;
-              const isSubsidy = product.category === SUBSIDY_CATEGORY;
+              const isSubsidy = Boolean(subsidyCategoryName) && product.category === subsidyCategoryName;
               const maxAllowed = isSubsidy
                 ? Math.min(1, product.stock)
                 : product.stock;

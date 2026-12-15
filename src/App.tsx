@@ -11,11 +11,14 @@ import {
   subscribeProducts,
   subscribeStoreSettings,
 } from './services/storeService';
-import { CartItem, Product, StoreSettings, SUBSIDY_CATEGORY } from './types';
+import { CartItem, Product, StoreSettings } from './types';
 import {
   buildWhatsAppOrderMessage,
   buildWhatsAppUrl,
   getOperationalStatusWIB,
+  resolveDefaultCatalogCategory,
+  resolveOrderedCategories,
+  resolveSubsidyCategoryName,
 } from './utils/storeHelpers';
 
 const CART_STORAGE_KEY = 'kdkmp_mororejo_cart_v1';
@@ -105,6 +108,13 @@ function MinimarketApp() {
     }
   }, [cart]);
 
+  const orderedCategories = resolveOrderedCategories(storeSettings);
+  const subsidyCategoryName = resolveSubsidyCategoryName(storeSettings);
+  const defaultCatalogCategory = resolveDefaultCatalogCategory(
+    storeSettings,
+    orderedCategories
+  );
+
   // Reconcile cart items when shared stock or product definitions change in real-time
   useEffect(() => {
     if (isLoadingProducts) return;
@@ -119,7 +129,7 @@ function MinimarketApp() {
           continue;
         }
         const maxQty =
-          prod.category === SUBSIDY_CATEGORY
+          subsidyCategoryName && prod.category === subsidyCategoryName
             ? Math.min(1, prod.stock)
             : prod.stock;
         const clamped = Math.min(item.quantity, maxQty);
@@ -132,12 +142,12 @@ function MinimarketApp() {
       }
       return changed ? next : prev;
     });
-  }, [products, isLoadingProducts]);
+  }, [products, isLoadingProducts, subsidyCategoryName]);
 
   const handleAddToCart = (product: Product) => {
     if (product.stock <= 0) return;
     const maxQty =
-      product.category === SUBSIDY_CATEGORY
+      subsidyCategoryName && product.category === subsidyCategoryName
         ? Math.min(1, product.stock)
         : product.stock;
 
@@ -155,7 +165,7 @@ function MinimarketApp() {
 
   const handleUpdateCartQuantity = (product: Product, delta: number) => {
     const maxQty =
-      product.category === SUBSIDY_CATEGORY
+      subsidyCategoryName && product.category === subsidyCategoryName
         ? Math.min(1, product.stock)
         : product.stock;
 
@@ -194,7 +204,13 @@ function MinimarketApp() {
       throw new Error('Keranjang belanja kosong atau barang tidak ditemukan.');
     }
 
-    await checkoutAndDecrementStock(cart);
+    await checkoutAndDecrementStock({
+      cartItems: cart,
+      buyerName: payload.buyerName,
+      deliveryMethod: payload.deliveryMethod,
+      address: payload.address,
+      subsidyCategoryName,
+    });
 
     const totalAmount = orderLines.reduce(
       (sum, line) => sum + line.product.price * line.quantity,
@@ -242,7 +258,9 @@ function MinimarketApp() {
     <>
       <CatalogView
         products={products}
-        customCategories={storeSettings.customCategories}
+        orderedCategories={orderedCategories}
+        defaultCategory={defaultCatalogCategory}
+        subsidyCategoryName={subsidyCategoryName}
         cart={cart}
         isLoading={isLoadingProducts}
         operationalStatus={operationalStatus}
@@ -256,6 +274,7 @@ function MinimarketApp() {
         cart={cart}
         products={products}
         deliveryEnabled={storeSettings.deliveryEnabled}
+        subsidyCategoryName={subsidyCategoryName}
         operationalStatus={operationalStatus}
         onUpdateQuantity={handleUpdateCartQuantity}
         onRemoveItem={handleRemoveCartItem}
