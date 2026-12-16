@@ -1,11 +1,12 @@
 import {
   AlertCircle,
-  ArrowUpDown,
+  Check,
   Info,
   Minus,
   Package,
   Plus,
   Search,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -66,6 +67,8 @@ export function CatalogView({
   const userPickedCategoryRef = useRef(false);
   const [sortBy, setSortBy] = useState<CatalogSortOption>(defaultSort);
   const userPickedSortRef = useRef(false);
+  const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
+  const sortMenuRef = useRef<HTMLDivElement>(null);
   const [activeSubsidyPopup, setActiveSubsidyPopup] = useState<{
     productId: string;
     mode: 'add' | 'info';
@@ -83,6 +86,32 @@ export function CatalogView({
       setSortBy(defaultSort);
     }
   }, [defaultSort]);
+
+  useEffect(() => {
+    if (!isSortMenuOpen) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        sortMenuRef.current &&
+        !sortMenuRef.current.contains(event.target as Node)
+      ) {
+        setIsSortMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsSortMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isSortMenuOpen]);
 
   const categories = useMemo(() => {
     return Array.from(new Set(['Semua', ...orderedCategories]));
@@ -121,9 +150,14 @@ export function CatalogView({
     setSelectedCategory(cat);
   };
 
+  const activeSortLabel =
+    SORT_OPTIONS.find((opt) => opt.value === sortBy)?.label ?? 'Pilihan Gerai';
+  const hasCustomSort = sortBy !== defaultSort;
+
   const handleSelectSort = (nextSort: CatalogSortOption) => {
     userPickedSortRef.current = true;
     setSortBy(nextSort);
+    setIsSortMenuOpen(false);
   };
 
   const handleRegularOrSubsidyAddClick = (product: Product) => {
@@ -166,29 +200,85 @@ export function CatalogView({
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-4 space-y-4">
         <div className="space-y-3">
-          <div className="relative">
-            <Search
-              className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari nama barang..."
-              aria-label="Cari barang"
-              className="w-full min-h-[44px] pl-10 pr-10 py-2 bg-white border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
-            />
-            {searchQuery && (
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search
+                className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari nama barang..."
+                aria-label="Cari barang"
+                className="w-full min-h-[44px] pl-10 pr-10 py-2 bg-white border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Hapus pencarian"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <div ref={sortMenuRef} className="relative shrink-0">
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Hapus pencarian"
-                className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+                onClick={() => setIsSortMenuOpen((prev) => !prev)}
+                aria-label={`Filter dan urutkan (${activeSortLabel})`}
+                title={`Urutkan: ${activeSortLabel}`}
+                aria-haspopup="menu"
+                aria-expanded={isSortMenuOpen}
+                className={`w-11 h-11 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                  isSortMenuOpen || hasCustomSort
+                    ? 'bg-red-50 border-red-400 text-red-600'
+                    : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:text-slate-900'
+                }`}
               >
-                <X className="w-4 h-4" />
+                <SlidersHorizontal className="w-[18px] h-[18px]" aria-hidden="true" />
               </button>
-            )}
+
+              {isSortMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Urutkan tampilan"
+                  className="absolute right-0 top-full mt-2 z-30 w-52 bg-white border border-slate-200 rounded-xl shadow-lg py-1.5"
+                >
+                  <div className="px-3 py-1.5 text-xs font-medium text-slate-400 border-b border-slate-100">
+                    Urutkan tampilan
+                  </div>
+                  <div className="py-1">
+                    {SORT_OPTIONS.map((opt) => {
+                      const isSelected = sortBy === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isSelected}
+                          onClick={() => handleSelectSort(opt.value)}
+                          className={`w-full min-h-[40px] px-3 py-2 text-left text-sm flex items-center justify-between gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                            isSelected
+                              ? 'bg-red-50/70 text-red-600 font-semibold'
+                              : 'text-slate-700 hover:bg-slate-50 font-medium'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          {isSelected && (
+                            <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           <div
@@ -212,29 +302,6 @@ export function CatalogView({
                   }`}
                 >
                   {cat}
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 shrink-0">
-              <ArrowUpDown className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Urutkan:</span>
-            </span>
-            {SORT_OPTIONS.map((opt) => {
-              const isSelected = sortBy === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => handleSelectSort(opt.value)}
-                  className={`min-h-[34px] px-3 py-1 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-white border border-slate-200 text-slate-600 hover:border-slate-300'
-                  }`}
-                >
-                  {opt.label}
                 </button>
               );
             })}
