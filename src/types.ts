@@ -47,6 +47,13 @@ export const DEFAULT_IMAGE_FRAME: ImageFrame = {
   zoom: 1,
 };
 
+export type CatalogSortOption =
+  | 'prioritas'
+  | 'terbaru'
+  | 'terlaris'
+  | 'harga_terendah'
+  | 'harga_tertinggi';
+
 export interface Product {
   id: string;
   name: string;
@@ -55,6 +62,8 @@ export interface Product {
   price: number;
   stock: number;
   soldCount: number;
+  isPriority?: boolean;
+  displayOrder?: number;
   imageUrl: string;
   imageFrame: ImageFrame;
   createdAt?: unknown;
@@ -66,6 +75,7 @@ export interface StoreSettings {
   customCategories: string[];
   categories?: string[];
   defaultCatalogCategory?: string;
+  defaultCatalogSort?: CatalogSortOption;
   subsidyCategoryName?: string;
   updatedAt?: unknown;
 }
@@ -116,6 +126,7 @@ export interface BackupPayload {
     customCategories: string[];
     categories?: string[];
     defaultCatalogCategory?: string;
+    defaultCatalogSort?: CatalogSortOption;
     subsidyCategoryName?: string;
   };
   products: Array<{
@@ -126,6 +137,8 @@ export interface BackupPayload {
     price: number;
     stock: number;
     soldCount?: number;
+    isPriority?: boolean;
+    displayOrder?: number;
     imageUrl: string;
     imageFrame: ImageFrame;
   }>;

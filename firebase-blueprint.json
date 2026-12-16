@@ -36,6 +36,14 @@
           "type": "integer",
           "description": "Jumlah barang yang sudah terjual"
         },
+        "isPriority": {
+          "type": "boolean",
+          "description": "Menandai barang sebagai unggulan/prioritas untuk tampil di posisi paling atas"
+        },
+        "displayOrder": {
+          "type": "integer",
+          "description": "Indeks urutan tampil manual yang diatur oleh Pengelola"
+        },
         "imageUrl": {
           "type": "string",
           "maxLength": 600000
@@ -84,6 +92,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 40
+        },
+        "defaultCatalogSort": {
+          "type": "string",
+          "enum": ["prioritas", "terbaru", "terlaris", "harga_terendah", "harga_tertinggi"]
         },
         "subsidyCategoryName": {
           "type": "string",

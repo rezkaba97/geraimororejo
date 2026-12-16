@@ -17,6 +17,7 @@ import {
   buildWhatsAppUrl,
   getOperationalStatusWIB,
   resolveDefaultCatalogCategory,
+  resolveDefaultCatalogSort,
   resolveOrderedCategories,
   resolveSubsidyCategoryName,
 } from './utils/storeHelpers';
@@ -114,6 +115,7 @@ function MinimarketApp() {
     storeSettings,
     orderedCategories
   );
+  const defaultCatalogSort = resolveDefaultCatalogSort(storeSettings);
 
   // Reconcile cart items when shared stock or product definitions change in real-time
   useEffect(() => {
@@ -260,6 +262,7 @@ function MinimarketApp() {
         products={products}
         orderedCategories={orderedCategories}
         defaultCategory={defaultCatalogCategory}
+        defaultSort={defaultCatalogSort}
         subsidyCategoryName={subsidyCategoryName}
         cart={cart}
         isLoading={isLoadingProducts}

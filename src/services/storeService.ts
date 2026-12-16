@@ -20,6 +20,7 @@ import {
   BackupPayload,
   BOOTSTRAPPED_ADMIN_EMAIL,
   CartItem,
+  CatalogSortOption,
   DEFAULT_IMAGE_FRAME,
   DeliveryMethod,
   Product,
@@ -63,7 +64,7 @@ function sanitizeProductPayload(
     zoom: Math.min(3, Math.max(1, Number((Number(frame.zoom) || 1).toFixed(2)))),
   };
 
-  return {
+  const clean: Omit<Product, 'createdAt' | 'updatedAt'> = {
     id,
     name,
     category,
@@ -71,9 +72,22 @@ function sanitizeProductPayload(
     price,
     stock,
     soldCount,
+    isPriority: Boolean(input.isPriority),
     imageUrl,
     imageFrame,
   };
+
+  if (
+    typeof input.displayOrder === 'number' &&
+    Number.isFinite(input.displayOrder)
+  ) {
+    clean.displayOrder = Math.min(
+      1000000,
+      Math.max(0, Math.round(input.displayOrder))
+    );
+  }
+
+  return clean;
 }
 
 export function subscribeProducts(
@@ -99,6 +113,12 @@ export function subscribeProducts(
           price: Number(data.price ?? 0),
           stock: Number(data.stock ?? 0),
           soldCount: Number(data.soldCount ?? 0),
+          isPriority: Boolean(data.isPriority),
+          displayOrder:
+            typeof data.displayOrder === 'number' &&
+            Number.isFinite(data.displayOrder)
+              ? data.displayOrder
+              : undefined,
           imageUrl: String(data.imageUrl ?? ''),
           imageFrame: data.imageFrame ?? DEFAULT_IMAGE_FRAME,
           createdAt: data.createdAt,
@@ -145,6 +165,10 @@ export function subscribeStoreSettings(
           typeof data.defaultCatalogCategory === 'string'
             ? data.defaultCatalogCategory
             : undefined,
+        defaultCatalogSort:
+          typeof data.defaultCatalogSort === 'string'
+            ? (data.defaultCatalogSort as CatalogSortOption)
+            : undefined,
         subsidyCategoryName:
           typeof data.subsidyCategoryName === 'string'
             ? data.subsidyCategoryName
@@ -182,17 +206,22 @@ export async function createOrUpdateProduct(
         updatedAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(ref, {
+      const updatePayload: Record<string, unknown> = {
         name: clean.name,
         category: clean.category,
         unit: clean.unit,
         price: clean.price,
         stock: clean.stock,
         soldCount: clean.soldCount,
+        isPriority: Boolean(clean.isPriority),
         imageUrl: clean.imageUrl,
         imageFrame: clean.imageFrame,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (typeof clean.displayOrder === 'number') {
+        updatePayload.displayOrder = clean.displayOrder;
+      }
+      await updateDoc(ref, updatePayload);
     }
   } catch (error) {
     handleFirestoreError(
@@ -200,6 +229,41 @@ export async function createOrUpdateProduct(
       isNew ? OperationType.CREATE : OperationType.UPDATE,
       path
     );
+  }
+}
+
+export async function toggleProductPriority(
+  productId: string,
+  isPriority: boolean
+): Promise<void> {
+  const path = `${PRODUCTS_COLLECTION}/${productId}`;
+  try {
+    await updateDoc(doc(db, PRODUCTS_COLLECTION, productId), {
+      isPriority: Boolean(isPriority),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveProductDisplayOrders(
+  updates: Array<{ id: string; displayOrder: number }>
+): Promise<void> {
+  if (updates.length === 0) return;
+  try {
+    for (let i = 0; i < updates.length; i += 450) {
+      const batch = writeBatch(db);
+      for (const item of updates.slice(i, i + 450)) {
+        batch.update(doc(db, PRODUCTS_COLLECTION, item.id), {
+          displayOrder: Math.min(1000000, Math.max(0, Math.round(item.displayOrder))),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, PRODUCTS_COLLECTION);
   }
 }
 
@@ -243,6 +307,7 @@ function buildStoreSettingsPayload(settings: {
   customCategories: string[];
   categories?: string[];
   defaultCatalogCategory?: string;
+  defaultCatalogSort?: CatalogSortOption;
   subsidyCategoryName?: string;
 }) {
   const cleanCustom = sanitizeCategoryList(settings.customCategories);
@@ -258,6 +323,9 @@ function buildStoreSettingsPayload(settings: {
   if (typeof settings.defaultCatalogCategory === 'string' && settings.defaultCatalogCategory.trim()) {
     payload.defaultCatalogCategory = settings.defaultCatalogCategory.trim().slice(0, 40);
   }
+  if (settings.defaultCatalogSort) {
+    payload.defaultCatalogSort = settings.defaultCatalogSort;
+  }
   if (typeof settings.subsidyCategoryName === 'string') {
     payload.subsidyCategoryName = settings.subsidyCategoryName.trim().slice(0, 40);
   }
@@ -270,6 +338,7 @@ export async function saveStoreSettings(settings: {
   customCategories: string[];
   categories?: string[];
   defaultCatalogCategory?: string;
+  defaultCatalogSort?: CatalogSortOption;
   subsidyCategoryName?: string;
 }): Promise<void> {
   const path = `${SETTINGS_COLLECTION}/${STORE_SETTINGS_DOC}`;
@@ -320,6 +389,7 @@ export async function renameCategoryInStore(params: {
         customCategories: updatedCustom,
         categories: updatedCategories,
         defaultCatalogCategory: nextDefault,
+        defaultCatalogSort: params.settings.defaultCatalogSort,
         subsidyCategoryName: nextSubsidy,
       }),
       { merge: false }
@@ -387,6 +457,7 @@ export async function deleteCategoryInStore(params: {
         customCategories: updatedCustom,
         categories: updatedCategories,
         defaultCatalogCategory: nextDefault,
+        defaultCatalogSort: params.settings.defaultCatalogSort,
         subsidyCategoryName: nextSubsidy,
       }),
       { merge: false }
@@ -702,6 +773,7 @@ export async function importBackupToFirestore(payload: BackupPayload): Promise<v
         customCategories: cleanCategories,
         categories: cleanUnified,
         defaultCatalogCategory: payload.settings?.defaultCatalogCategory,
+        defaultCatalogSort: payload.settings?.defaultCatalogSort,
         subsidyCategoryName: payload.settings?.subsidyCategoryName,
       })
     );
@@ -716,6 +788,9 @@ export async function importBackupToFirestore(payload: BackupPayload): Promise<v
         price: raw.price,
         stock: raw.stock,
         soldCount: raw.soldCount ?? 0,
+        isPriority: Boolean(raw.isPriority),
+        displayOrder:
+          typeof raw.displayOrder === 'number' ? raw.displayOrder : undefined,
         imageUrl: raw.imageUrl ?? '',
         imageFrame: raw.imageFrame ?? DEFAULT_IMAGE_FRAME,
       });

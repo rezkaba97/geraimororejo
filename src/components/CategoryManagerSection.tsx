@@ -57,6 +57,7 @@ export function CategoryManagerSection({
       customCategories: nextCategories,
       categories: nextCategories,
       defaultCatalogCategory: nextDefault,
+      defaultCatalogSort: settings.defaultCatalogSort,
       subsidyCategoryName,
     });
   };

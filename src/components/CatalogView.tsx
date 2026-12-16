@@ -11,6 +11,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CartItem,
+  CatalogSortOption,
   OFFICIAL_LOGO_URL,
   Product,
   STORE_NAME,
@@ -20,11 +21,11 @@ import {
   formatRupiah,
   getProductImageStyle,
   OperationalStatus,
+  sortCatalogProducts,
 } from '../utils/storeHelpers';
 
-type SortOption = 'terbaru' | 'terlaris' | 'harga_terendah' | 'harga_tertinggi';
-
-const SORT_OPTIONS: Array<{ value: SortOption; label: string }> = [
+const SORT_OPTIONS: Array<{ value: CatalogSortOption; label: string }> = [
+  { value: 'prioritas', label: 'Pilihan Gerai' },
   { value: 'terbaru', label: 'Terbaru' },
   { value: 'terlaris', label: 'Terlaris' },
   { value: 'harga_terendah', label: 'Harga Terendah' },
@@ -35,6 +36,7 @@ interface CatalogViewProps {
   products: Product[];
   orderedCategories: string[];
   defaultCategory: string;
+  defaultSort: CatalogSortOption;
   subsidyCategoryName: string;
   cart: CartItem[];
   isLoading: boolean;
@@ -49,6 +51,7 @@ export function CatalogView({
   products,
   orderedCategories,
   defaultCategory,
+  defaultSort,
   subsidyCategoryName,
   cart,
   isLoading,
@@ -61,7 +64,8 @@ export function CatalogView({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>(defaultCategory || 'Semua');
   const userPickedCategoryRef = useRef(false);
-  const [sortBy, setSortBy] = useState<SortOption>('terbaru');
+  const [sortBy, setSortBy] = useState<CatalogSortOption>(defaultSort);
+  const userPickedSortRef = useRef(false);
   const [activeSubsidyPopup, setActiveSubsidyPopup] = useState<{
     productId: string;
     mode: 'add' | 'info';
@@ -73,6 +77,12 @@ export function CatalogView({
       setSelectedCategory(defaultCategory || 'Semua');
     }
   }, [defaultCategory]);
+
+  useEffect(() => {
+    if (!userPickedSortRef.current) {
+      setSortBy(defaultSort);
+    }
+  }, [defaultSort]);
 
   const categories = useMemo(() => {
     return Array.from(new Set(['Semua', ...orderedCategories]));
@@ -99,31 +109,21 @@ export function CatalogView({
       return matchCat && matchQuery;
     });
 
-    if (sortBy === 'harga_terendah') {
-      return [...filtered].sort((a, b) => a.price - b.price);
-    }
-    if (sortBy === 'harga_tertinggi') {
-      return [...filtered].sort((a, b) => b.price - a.price);
-    }
-    if (sortBy === 'terlaris') {
-      return [...filtered].sort((a, b) => (b.soldCount ?? 0) - (a.soldCount ?? 0));
-    }
-
-    // Urutan default "Terbaru": untuk tampilan Semua kategori, Barang Subsidi selalu paling atas
-    if (selectedCategory === 'Semua' && subsidyCategoryName) {
-      return [...filtered].sort((a, b) => {
-        const aSub = a.category === subsidyCategoryName ? 0 : 1;
-        const bSub = b.category === subsidyCategoryName ? 0 : 1;
-        return aSub - bSub;
-      });
-    }
-
-    return filtered;
+    return sortCatalogProducts(filtered, {
+      sortBy,
+      selectedCategory,
+      subsidyCategoryName,
+    });
   }, [products, searchQuery, selectedCategory, sortBy, subsidyCategoryName]);
 
   const handleSelectCategory = (cat: string) => {
     userPickedCategoryRef.current = true;
     setSelectedCategory(cat);
+  };
+
+  const handleSelectSort = (nextSort: CatalogSortOption) => {
+    userPickedSortRef.current = true;
+    setSortBy(nextSort);
   };
 
   const handleRegularOrSubsidyAddClick = (product: Product) => {
@@ -227,7 +227,7 @@ export function CatalogView({
                 <button
                   key={opt.value}
                   type="button"
-                  onClick={() => setSortBy(opt.value)}
+                  onClick={() => handleSelectSort(opt.value)}
                   className={`min-h-[34px] px-3 py-1 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     isSelected
                       ? 'bg-slate-900 text-white'
@@ -396,6 +396,12 @@ export function CatalogView({
                   <div className="p-3 sm:p-3.5 flex flex-col flex-1 justify-between gap-2.5">
                     <div className="space-y-1">
                       <p className="text-[11px] sm:text-xs text-slate-500 truncate">
+                        {product.isPriority && (
+                          <>
+                            <span className="font-semibold text-red-600">Prioritas</span>
+                            <span aria-hidden="true"> · </span>
+                          </>
+                        )}
                         {product.category}
                         <span aria-hidden="true"> · </span>
                         {product.unit}

@@ -1,4 +1,5 @@
 import {
+  CatalogSortOption,
   DEFAULT_CATEGORIES,
   DEFAULT_IMAGE_FRAME,
   ImageFrame,
@@ -205,6 +206,144 @@ export function reorderList<T>(items: T[], fromIndex: number, toIndex: number): 
   const [moved] = next.splice(fromIndex, 1);
   next.splice(toIndex, 0, moved);
   return next;
+}
+
+const VALID_CATALOG_SORTS: CatalogSortOption[] = [
+  'prioritas',
+  'terbaru',
+  'terlaris',
+  'harga_terendah',
+  'harga_tertinggi',
+];
+
+export function resolveDefaultCatalogSort(
+  settings: StoreSettings
+): CatalogSortOption {
+  const candidate = settings.defaultCatalogSort;
+  if (candidate && VALID_CATALOG_SORTS.includes(candidate)) {
+    return candidate;
+  }
+  return 'prioritas';
+}
+
+function getProductCreatedAtMs(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (value instanceof Date) {
+    return value.getTime();
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (value && typeof value === 'object') {
+    const maybe = value as { toMillis?: () => number; seconds?: number };
+    if (typeof maybe.toMillis === 'function') {
+      return maybe.toMillis();
+    }
+    if (typeof maybe.seconds === 'number') {
+      return maybe.seconds * 1000;
+    }
+  }
+  return 0;
+}
+
+export function getProductPriorityTier(
+  product: Product,
+  options: { selectedCategory: string; subsidyCategoryName: string }
+): number {
+  if (product.isPriority) {
+    return 0;
+  }
+  if (
+    options.selectedCategory === 'Semua' &&
+    options.subsidyCategoryName &&
+    product.category === options.subsidyCategoryName
+  ) {
+    return 1;
+  }
+  return 2;
+}
+
+function compareByManualOrderThenNewest(a: Product, b: Product): number {
+  const aHasOrder =
+    typeof a.displayOrder === 'number' && Number.isFinite(a.displayOrder);
+  const bHasOrder =
+    typeof b.displayOrder === 'number' && Number.isFinite(b.displayOrder);
+
+  if (aHasOrder && bHasOrder) {
+    if (a.displayOrder !== b.displayOrder) {
+      return (a.displayOrder as number) - (b.displayOrder as number);
+    }
+  } else if (aHasOrder) {
+    return -1;
+  } else if (bHasOrder) {
+    return 1;
+  }
+
+  return getProductCreatedAtMs(b.createdAt) - getProductCreatedAtMs(a.createdAt);
+}
+
+export function sortCatalogProducts(
+  products: Product[],
+  options: {
+    sortBy: CatalogSortOption;
+    selectedCategory: string;
+    subsidyCategoryName: string;
+  }
+): Product[] {
+  const copy = [...products];
+  const { sortBy, selectedCategory, subsidyCategoryName } = options;
+
+  if (sortBy === 'harga_terendah') {
+    return copy.sort((a, b) => {
+      if (a.price !== b.price) return a.price - b.price;
+      return compareByManualOrderThenNewest(a, b);
+    });
+  }
+
+  if (sortBy === 'harga_tertinggi') {
+    return copy.sort((a, b) => {
+      if (b.price !== a.price) return b.price - a.price;
+      return compareByManualOrderThenNewest(a, b);
+    });
+  }
+
+  if (sortBy === 'terlaris') {
+    return copy.sort((a, b) => {
+      const diff = (b.soldCount ?? 0) - (a.soldCount ?? 0);
+      if (diff !== 0) return diff;
+      return compareByManualOrderThenNewest(a, b);
+    });
+  }
+
+  if (sortBy === 'terbaru') {
+    return copy.sort(
+      (a, b) => getProductCreatedAtMs(b.createdAt) - getProductCreatedAtMs(a.createdAt)
+    );
+  }
+
+  return copy.sort((a, b) => {
+    const tierDiff =
+      getProductPriorityTier(a, { selectedCategory, subsidyCategoryName }) -
+      getProductPriorityTier(b, { selectedCategory, subsidyCategoryName });
+    if (tierDiff !== 0) return tierDiff;
+    return compareByManualOrderThenNewest(a, b);
+  });
+}
+
+export function computeProductOrderUpdates(
+  orderedProducts: Product[]
+): Array<{ id: string; displayOrder: number }> {
+  const updates: Array<{ id: string; displayOrder: number }> = [];
+  for (let i = 0; i < orderedProducts.length; i++) {
+    const prod = orderedProducts[i];
+    if (prod.displayOrder !== i) {
+      updates.push({ id: prod.id, displayOrder: i });
+    }
+  }
+  return updates;
 }
 
 export function removeBackgroundInstant(

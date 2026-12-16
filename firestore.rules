@@ -56,7 +56,7 @@ service cloud.firestore {
     function isValidProduct(data) {
       return data is map
         && data.keys().hasAll(['id', 'name', 'category', 'unit', 'price', 'stock', 'imageUrl', 'imageFrame', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'category', 'unit', 'price', 'stock', 'soldCount', 'imageUrl', 'imageFrame', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'category', 'unit', 'price', 'stock', 'soldCount', 'isPriority', 'displayOrder', 'imageUrl', 'imageFrame', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
@@ -64,6 +64,8 @@ service cloud.firestore {
         && data.price is int && data.price >= 0 && data.price <= 100000000
         && data.stock is int && data.stock >= 0 && data.stock <= 1000000
         && (!('soldCount' in data) || (data.soldCount is int && data.soldCount >= 0 && data.soldCount <= 10000000))
+        && (!('isPriority' in data) || data.isPriority is bool)
+        && (!('displayOrder' in data) || (data.displayOrder is int && data.displayOrder >= 0 && data.displayOrder <= 1000000))
         && data.imageUrl is string && data.imageUrl.size() <= 600000
         && isValidImageFrame(data.imageFrame)
         && data.createdAt is timestamp
@@ -73,7 +75,7 @@ service cloud.firestore {
     function isValidStoreSettings(data) {
       return data is map
         && data.keys().hasAll(['deliveryEnabled', 'customCategories', 'updatedAt'])
-        && data.keys().hasOnly(['deliveryEnabled', 'customCategories', 'categories', 'defaultCatalogCategory', 'subsidyCategoryName', 'updatedAt'])
+        && data.keys().hasOnly(['deliveryEnabled', 'customCategories', 'categories', 'defaultCatalogCategory', 'defaultCatalogSort', 'subsidyCategoryName', 'updatedAt'])
         && data.deliveryEnabled is bool
         && data.customCategories is list
         && data.customCategories.size() <= 30
@@ -87,6 +89,9 @@ service cloud.firestore {
           data.defaultCatalogCategory is string
           && data.defaultCatalogCategory.size() >= 1
           && data.defaultCatalogCategory.size() <= 40
+        ))
+        && (!('defaultCatalogSort' in data) || (
+          data.defaultCatalogSort in ['prioritas', 'terbaru', 'terlaris', 'harga_terendah', 'harga_tertinggi']
         ))
         && (!('subsidyCategoryName' in data) || (
           data.subsidyCategoryName is string
@@ -178,7 +183,7 @@ service cloud.firestore {
         && isValidId(settingId)
         && settingId == 'store'
         && isValidStoreSettings(incoming())
-        && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryEnabled', 'customCategories', 'categories', 'defaultCatalogCategory', 'subsidyCategoryName', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryEnabled', 'customCategories', 'categories', 'defaultCatalogCategory', 'defaultCatalogSort', 'subsidyCategoryName', 'updatedAt'])
         && incoming().updatedAt == request.time;
     }
 

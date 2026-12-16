@@ -1,8 +1,11 @@
 import { User, signInWithPopup, signOut } from 'firebase/auth';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Download,
   Eraser,
+  GripVertical,
   Lock,
   LogOut,
   Minus,
@@ -10,6 +13,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Star,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -24,14 +28,17 @@ import {
   fetchAdmins,
   importBackupToFirestore,
   removeAdminEmail,
+  saveProductDisplayOrders,
   saveStoreSettings,
   subscribeSales,
+  toggleProductPriority,
 } from '../services/storeService';
 import {
   ADMIN_PIN,
   AdminUser,
   BackupPayload,
   BOOTSTRAPPED_ADMIN_EMAIL,
+  CatalogSortOption,
   DEFAULT_IMAGE_FRAME,
   DEFAULT_UNITS,
   ImageFrame,
@@ -43,13 +50,18 @@ import {
 } from '../types';
 import {
   compressImageFile,
+  computeProductOrderUpdates,
   formatRupiah,
   generateProductId,
   getProductImageStyle,
+  getProductPriorityTier,
   OperationalStatus,
   removeBackgroundInstant,
+  reorderList,
+  resolveDefaultCatalogSort,
   resolveOrderedCategories,
   resolveSubsidyCategoryName,
+  sortCatalogProducts,
 } from '../utils/storeHelpers';
 import { CategoryManagerSection } from './CategoryManagerSection';
 import { SalesReportSection } from './SalesReportSection';
@@ -71,6 +83,8 @@ interface ProductFormState {
   price: string;
   stock: string;
   soldCount: string;
+  isPriority: boolean;
+  displayOrder?: number;
   imageUrl: string;
   originalImageUrl: string;
   bgRemoved: boolean;
@@ -87,6 +101,8 @@ const INITIAL_FORM: ProductFormState = {
   price: '',
   stock: '0',
   soldCount: '0',
+  isPriority: false,
+  displayOrder: undefined,
   imageUrl: '',
   originalImageUrl: '',
   bgRemoved: false,
@@ -128,6 +144,10 @@ export function AdminPanel({
   const [adminsList, setAdminsList] = useState<AdminUser[]>([]);
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [isBackingUp, setIsBackingUp] = useState(false);
+
+  const [draggedProductIndex, setDraggedProductIndex] = useState<number | null>(null);
+  const [dragOverProductIndex, setDragOverProductIndex] = useState<number | null>(null);
+  const [isReorderingProducts, setIsReorderingProducts] = useState(false);
 
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [isLoadingSales, setIsLoadingSales] = useState(false);
@@ -188,16 +208,29 @@ export function AdminPanel({
     [settings]
   );
   const subsidyCategoryName = resolveSubsidyCategoryName(settings);
+  const defaultCatalogSort = resolveDefaultCatalogSort(settings);
+
+  const orderedAdminProducts = useMemo(
+    () =>
+      sortCatalogProducts(products, {
+        sortBy: 'prioritas',
+        selectedCategory: 'Semua',
+        subsidyCategoryName,
+      }),
+    [products, subsidyCategoryName]
+  );
+
+  const isSearchingProducts = adminSearch.trim().length > 0;
 
   const filteredProducts = useMemo(() => {
     const q = adminSearch.trim().toLowerCase();
-    if (!q) return products;
-    return products.filter(
+    if (!q) return orderedAdminProducts;
+    return orderedAdminProducts.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q)
     );
-  }, [products, adminSearch]);
+  }, [orderedAdminProducts, adminSearch]);
 
   const showToast = (type: 'success' | 'error', text: string) => {
     setStatusMessage({ type, text });
@@ -238,6 +271,7 @@ export function AdminPanel({
         customCategories: settings.customCategories,
         categories: allCategories,
         defaultCatalogCategory: settings.defaultCatalogCategory,
+        defaultCatalogSort,
         subsidyCategoryName,
       });
       showToast(
@@ -252,6 +286,94 @@ export function AdminPanel({
     }
   };
 
+  const handleDefaultSortChange = async (nextSort: CatalogSortOption) => {
+    try {
+      await saveStoreSettings({
+        deliveryEnabled: settings.deliveryEnabled,
+        customCategories: settings.customCategories,
+        categories: allCategories,
+        defaultCatalogCategory: settings.defaultCatalogCategory,
+        defaultCatalogSort: nextSort,
+        subsidyCategoryName,
+      });
+      showToast('success', 'Urutan awal barang di katalog berhasil diperbarui.');
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyimpan urutan awal katalog.'
+      );
+    }
+  };
+
+  const handleTogglePriority = async (product: Product) => {
+    const nextPriority = !product.isPriority;
+    try {
+      await toggleProductPriority(product.id, nextPriority);
+      showToast(
+        'success',
+        nextPriority
+          ? `"${product.name}" ditandai Prioritas dan tampil di paling atas.`
+          : `"${product.name}" dilepas dari daftar Prioritas.`
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal mengubah status prioritas.'
+      );
+    }
+  };
+
+  const handleMoveProductOrder = async (fromIndex: number, toIndex: number) => {
+    if (
+      isReorderingProducts ||
+      isSearchingProducts ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= orderedAdminProducts.length ||
+      toIndex >= orderedAdminProducts.length ||
+      fromIndex === toIndex
+    ) {
+      return;
+    }
+
+    const sourceProd = orderedAdminProducts[fromIndex];
+    const targetProd = orderedAdminProducts[toIndex];
+    const sourceTier = getProductPriorityTier(sourceProd, {
+      selectedCategory: 'Semua',
+      subsidyCategoryName,
+    });
+    const targetTier = getProductPriorityTier(targetProd, {
+      selectedCategory: 'Semua',
+      subsidyCategoryName,
+    });
+
+    if (sourceTier !== targetTier) {
+      showToast(
+        'error',
+        'Gunakan tombol Bintang (Prioritas) untuk mengangkat barang ke kelompok paling atas atau memindahkannya antar kelompok.'
+      );
+      return;
+    }
+
+    const reordered = reorderList(orderedAdminProducts, fromIndex, toIndex);
+    const updates = computeProductOrderUpdates(reordered);
+    if (updates.length === 0) return;
+
+    setIsReorderingProducts(true);
+    try {
+      await saveProductDisplayOrders(updates);
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal mengubah urutan barang.'
+      );
+    } finally {
+      setIsReorderingProducts(false);
+    }
+  };
+
   const handleOpenAddForm = () => {
     setBgError(null);
     const defaultProductCat =
@@ -261,6 +383,8 @@ export function AdminPanel({
     setFormState({
       ...INITIAL_FORM,
       category: defaultProductCat,
+      isPriority: false,
+      displayOrder: undefined,
       imageFrame: { ...DEFAULT_IMAGE_FRAME },
     });
     setIsFormOpen(true);
@@ -276,6 +400,8 @@ export function AdminPanel({
       price: String(product.price),
       stock: String(product.stock),
       soldCount: String(product.soldCount ?? 0),
+      isPriority: Boolean(product.isPriority),
+      displayOrder: product.displayOrder,
       imageUrl: product.imageUrl,
       originalImageUrl: product.imageUrl,
       bgRemoved: false,
@@ -386,6 +512,8 @@ export function AdminPanel({
           price: priceNum,
           stock: stockNum,
           soldCount: soldCountNum,
+          isPriority: formState.isPriority,
+          displayOrder: formState.displayOrder,
           imageUrl: formState.imageUrl.trim(),
           imageFrame: formState.imageFrame,
         },
@@ -445,9 +573,10 @@ export function AdminPanel({
         customCategories: settings.customCategories,
         categories: allCategories,
         defaultCatalogCategory: settings.defaultCatalogCategory ?? 'Semua',
+        defaultCatalogSort,
         subsidyCategoryName,
       },
-      products: products.map((p) => ({
+      products: orderedAdminProducts.map((p) => ({
         id: p.id,
         name: p.name,
         category: p.category,
@@ -455,6 +584,8 @@ export function AdminPanel({
         price: p.price,
         stock: p.stock,
         soldCount: p.soldCount ?? 0,
+        isPriority: Boolean(p.isPriority),
+        displayOrder: p.displayOrder,
         imageUrl: p.imageUrl,
         imageFrame: p.imageFrame,
       })),
@@ -855,10 +986,11 @@ export function AdminPanel({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
-                Daftar Barang ({products.length})
+                Daftar Barang & Urutan Tampil ({products.length})
               </h2>
-              <p className="text-xs text-slate-600">
-                Atur stok langsung dengan tombol - / + atau ubah detail barang.
+              <p className="text-xs text-slate-600 mt-0.5">
+                Tandai Bintang untuk barang Prioritas (paling atas), lalu geser atau seret
+                posisi barang di dalam kelompoknya.
               </p>
             </div>
             <button
@@ -871,14 +1003,57 @@ export function AdminPanel({
             </button>
           </div>
 
-          {products.length > 0 && (
-            <input
-              type="search"
-              value={adminSearch}
-              onChange={(e) => setAdminSearch(e.target.value)}
-              placeholder="Cari barang di daftar Pengelola..."
-              className="w-full min-h-[42px] px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-red-500"
-            />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+            <div>
+              <label
+                htmlFor="default-catalog-sort"
+                className="block text-[11px] font-semibold text-slate-600 mb-1"
+              >
+                Urutan Awal Saat Pembeli Membuka Katalog
+              </label>
+              <select
+                id="default-catalog-sort"
+                value={defaultCatalogSort}
+                onChange={(e) =>
+                  handleDefaultSortChange(e.target.value as CatalogSortOption)
+                }
+                className="w-full min-h-[42px] px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-medium text-slate-900 focus:outline-none focus:border-red-500"
+              >
+                <option value="prioritas">
+                  Pilihan Gerai (Prioritas paling atas, lalu Subsidi & urutan manual)
+                </option>
+                <option value="terbaru">Terbaru</option>
+                <option value="terlaris">Terlaris</option>
+                <option value="harga_terendah">Harga Terendah</option>
+                <option value="harga_tertinggi">Harga Tertinggi</option>
+              </select>
+            </div>
+
+            {products.length > 0 && (
+              <div>
+                <label
+                  htmlFor="admin-product-search"
+                  className="block text-[11px] font-semibold text-slate-600 mb-1"
+                >
+                  Cari Barang
+                </label>
+                <input
+                  id="admin-product-search"
+                  type="search"
+                  value={adminSearch}
+                  onChange={(e) => setAdminSearch(e.target.value)}
+                  placeholder="Cari nama atau kategori barang..."
+                  className="w-full min-h-[42px] px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-red-500"
+                />
+              </div>
+            )}
+          </div>
+
+          {isSearchingProducts && (
+            <p className="text-[11px] text-slate-500">
+              Pencarian aktif: hapus kata kunci pencarian untuk menggeser urutan naik/turun
+              barang secara menyeluruh.
+            </p>
           )}
 
           {filteredProducts.length === 0 ? (
@@ -889,107 +1064,243 @@ export function AdminPanel({
             </div>
           ) : (
             <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-              {filteredProducts.map((product) => (
-                <div
-                  key={product.id}
-                  className="p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-16 h-12 rounded-lg bg-slate-100 overflow-hidden shrink-0">
-                      {product.imageUrl ? (
-                        <img
-                          src={product.imageUrl}
-                          alt={product.name}
-                          referrerPolicy="no-referrer"
-                          style={getProductImageStyle(product.imageFrame)}
-                          className="w-full h-full"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-slate-400">
-                          <Package className="w-5 h-5" />
-                        </div>
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900 truncate">
-                        {product.name}
-                      </p>
-                      <p className="text-xs text-slate-500 truncate">
-                        {product.category} · {product.unit} ·{' '}
-                        <span className="font-semibold text-red-600 tabular-nums">
-                          {formatRupiah(product.price)}
-                        </span>{' '}
-                        ·{' '}
-                        <span className="tabular-nums">
-                          Terjual {product.soldCount ?? 0}
+              {filteredProducts.map((product, index) => {
+                const tier = getProductPriorityTier(product, {
+                  selectedCategory: 'Semua',
+                  subsidyCategoryName,
+                });
+                const prevSameTier =
+                  !isSearchingProducts &&
+                  index > 0 &&
+                  getProductPriorityTier(filteredProducts[index - 1], {
+                    selectedCategory: 'Semua',
+                    subsidyCategoryName,
+                  }) === tier;
+                const nextSameTier =
+                  !isSearchingProducts &&
+                  index < filteredProducts.length - 1 &&
+                  getProductPriorityTier(filteredProducts[index + 1], {
+                    selectedCategory: 'Semua',
+                    subsidyCategoryName,
+                  }) === tier;
+
+                return (
+                  <div
+                    key={product.id}
+                    draggable={!isSearchingProducts && !isReorderingProducts}
+                    onDragStart={() => setDraggedProductIndex(index)}
+                    onDragOver={(e) => {
+                      if (isSearchingProducts) return;
+                      e.preventDefault();
+                      if (dragOverProductIndex !== index) {
+                        setDragOverProductIndex(index);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverProductIndex === index) {
+                        setDragOverProductIndex(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (
+                        !isSearchingProducts &&
+                        draggedProductIndex !== null &&
+                        draggedProductIndex !== index
+                      ) {
+                        void handleMoveProductOrder(draggedProductIndex, index);
+                      }
+                      setDraggedProductIndex(null);
+                      setDragOverProductIndex(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedProductIndex(null);
+                      setDragOverProductIndex(null);
+                    }}
+                    className={`p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                      dragOverProductIndex === index
+                        ? 'bg-red-50/50'
+                        : 'bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                      {!isSearchingProducts && (
+                        <span
+                          title="Seret untuk mengatur urutan"
+                          aria-hidden="true"
+                          className="text-slate-300 hover:text-slate-500 cursor-grab active:cursor-grabbing hidden sm:inline-flex shrink-0"
+                        >
+                          <GripVertical className="w-4 h-4" />
                         </span>
-                      </p>
+                      )}
+
+                      <div className="w-16 h-12 rounded-lg bg-slate-100 overflow-hidden shrink-0">
+                        {product.imageUrl ? (
+                          <img
+                            src={product.imageUrl}
+                            alt={product.name}
+                            referrerPolicy="no-referrer"
+                            style={getProductImageStyle(product.imageFrame)}
+                            className="w-full h-full"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-slate-400">
+                            <Package className="w-5 h-5" />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 truncate">
+                          {product.name}
+                        </p>
+                        <p className="text-xs text-slate-500 truncate">
+                          {!isSearchingProducts && (
+                            <>
+                              <span className="tabular-nums font-medium text-slate-600">
+                                #{index + 1}
+                              </span>
+                              {' · '}
+                            </>
+                          )}
+                          {product.isPriority && (
+                            <>
+                              <span className="font-semibold text-red-600">
+                                Prioritas
+                              </span>
+                              {' · '}
+                            </>
+                          )}
+                          {product.category} · {product.unit} ·{' '}
+                          <span className="font-semibold text-red-600 tabular-nums">
+                            {formatRupiah(product.price)}
+                          </span>{' '}
+                          ·{' '}
+                          <span className="tabular-nums">
+                            Terjual {product.soldCount ?? 0}
+                          </span>
+                        </p>
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-                    <div className="flex items-center border border-slate-200 rounded-lg h-10 bg-slate-50">
-                      <button
-                        type="button"
-                        onClick={() => handleQuickStock(product, -1)}
-                        disabled={product.stock <= 0}
-                        aria-label={`Kurangi stok ${product.name}`}
-                        className="w-9 h-full flex items-center justify-center text-slate-700 hover:bg-slate-200 disabled:text-slate-300 rounded-l-lg cursor-pointer"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="px-2.5 text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
-                        Stok {product.stock}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleQuickStock(product, 1)}
-                        aria-label={`Tambah stok ${product.name}`}
-                        className="w-9 h-full flex items-center justify-center text-slate-700 hover:bg-slate-200 rounded-r-lg cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEditForm(product)}
-                      aria-label={`Edit ${product.name}`}
-                      className="w-10 h-10 flex items-center justify-center border border-slate-200 rounded-lg text-slate-700 hover:border-red-300 hover:text-red-600 cursor-pointer"
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </button>
-
-                    {confirmDeleteId === product.id ? (
-                      <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 sm:gap-2 shrink-0">
+                      <div className="flex items-center border border-slate-200 rounded-lg h-9 bg-slate-50">
                         <button
                           type="button"
-                          onClick={() => handleConfirmDelete(product.id)}
-                          className="min-h-[40px] px-2.5 bg-red-600 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                          onClick={() => handleQuickStock(product, -1)}
+                          disabled={product.stock <= 0}
+                          aria-label={`Kurangi stok ${product.name}`}
+                          className="w-8 h-full flex items-center justify-center text-slate-700 hover:bg-slate-200 disabled:text-slate-300 rounded-l-lg cursor-pointer"
                         >
-                          Hapus
+                          <Minus className="w-3.5 h-3.5" />
                         </button>
+                        <span className="px-2 text-xs font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                          Stok {product.stock}
+                        </span>
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="min-h-[40px] px-2 bg-slate-100 text-slate-600 text-xs font-medium rounded-lg cursor-pointer"
+                          onClick={() => handleQuickStock(product, 1)}
+                          aria-label={`Tambah stok ${product.name}`}
+                          className="w-8 h-full flex items-center justify-center text-slate-700 hover:bg-slate-200 rounded-r-lg cursor-pointer"
                         >
-                          Batal
+                          <Plus className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(product.id)}
-                        aria-label={`Hapus ${product.name}`}
-                        className="w-10 h-10 flex items-center justify-center border border-slate-200 rounded-lg text-slate-500 hover:border-red-300 hover:text-red-600 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleTogglePriority(product)}
+                          aria-pressed={Boolean(product.isPriority)}
+                          aria-label={
+                            product.isPriority
+                              ? `Hapus prioritas ${product.name}`
+                              : `Jadikan prioritas ${product.name}`
+                          }
+                          title={
+                            product.isPriority
+                              ? 'Prioritas aktif (klik untuk lepas)'
+                              : 'Jadikan barang Prioritas (tampil paling atas)'
+                          }
+                          className={`w-9 h-9 flex items-center justify-center border rounded-lg transition-colors cursor-pointer ${
+                            product.isPriority
+                              ? 'bg-red-50 border-red-300 text-red-600'
+                              : 'bg-white border-slate-200 text-slate-400 hover:border-red-300 hover:text-red-600'
+                          }`}
+                        >
+                          <Star
+                            className={`w-4 h-4 ${
+                              product.isPriority ? 'fill-red-600' : ''
+                            }`}
+                          />
+                        </button>
+
+                        {!isSearchingProducts && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={!prevSameTier || isReorderingProducts}
+                              onClick={() => handleMoveProductOrder(index, index - 1)}
+                              aria-label={`Naikkan urutan ${product.name}`}
+                              title="Geser ke atas"
+                              className="w-9 h-9 flex items-center justify-center border border-slate-200 rounded-lg text-slate-600 hover:border-red-300 hover:text-red-600 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!nextSameTier || isReorderingProducts}
+                              onClick={() => handleMoveProductOrder(index, index + 1)}
+                              aria-label={`Turunkan urutan ${product.name}`}
+                              title="Geser ke bawah"
+                              className="w-9 h-9 flex items-center justify-center border border-slate-200 rounded-lg text-slate-600 hover:border-red-300 hover:text-red-600 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditForm(product)}
+                          aria-label={`Edit ${product.name}`}
+                          className="w-9 h-9 flex items-center justify-center border border-slate-200 rounded-lg text-slate-700 hover:border-red-300 hover:text-red-600 cursor-pointer"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+
+                        {confirmDeleteId === product.id ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmDelete(product.id)}
+                              className="min-h-[36px] px-2.5 bg-red-600 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                            >
+                              Hapus
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="min-h-[36px] px-2 bg-slate-100 text-slate-600 text-xs font-medium rounded-lg cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(product.id)}
+                            aria-label={`Hapus ${product.name}`}
+                            className="w-9 h-9 flex items-center justify-center border border-slate-200 rounded-lg text-slate-500 hover:border-red-300 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -1215,6 +1526,26 @@ export function AdminPanel({
                     Bertambah otomatis saat pembeli memesan, atau ubah manual di sini.
                   </p>
                 </div>
+
+                <label className="flex items-start gap-3 p-3 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formState.isPriority}
+                    onChange={(e) =>
+                      setFormState((p) => ({ ...p, isPriority: e.target.checked }))
+                    }
+                    className="mt-0.5 w-4 h-4 accent-red-600 shrink-0"
+                  />
+                  <div>
+                    <span className="block text-xs font-semibold text-slate-900">
+                      Jadikan Barang Prioritas (Tampil di Paling Atas)
+                    </span>
+                    <span className="block text-[11px] text-slate-500 mt-0.5">
+                      Barang prioritas selalu tampil lebih dulu di atas Barang Subsidi
+                      maupun barang reguler saat pembeli melihat pilihan utama.
+                    </span>
+                  </div>
+                </label>
 
                 <div className="border-t border-slate-200 pt-4 space-y-3">
                   <div className="flex items-center justify-between">
